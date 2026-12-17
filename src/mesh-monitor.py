@@ -5,6 +5,7 @@ import geopy
 from geopy import distance
 import meshtastic
 import meshtastic.tcp_interface
+import meshtastic.serial_interface
 from meshtastic.protobuf import mesh_pb2, config_pb2, telemetry_pb2
 from meshtastic import BROADCAST_NUM
 from sqlitehelper import SQLiteHelper
@@ -25,7 +26,9 @@ logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s'
 localNode = ""
 sitrep = ""
 location = ""
+CONNECTION_TYPE = os.getenv('CONNECTION_TYPE', 'tcp').lower()  # tcp (a networked radio) or serial (USB)
 TCP_SERVER = os.getenv('TCP_SERVER', 'meshtastic.local')  # Default to meshtastic.local if not set
+SERIAL_PORT = os.getenv('SERIAL_PORT', '/dev/ttyUSB0')  # used when CONNECTION_TYPE=serial
 connect_timeout = 60 # seconds
 short_name = 'Monitor'  # Overwritten in onConnection
 long_name = 'Mesh Monitor'  # Overwritten in onConnection
@@ -1888,8 +1891,12 @@ while True:
     try:
         if interface is None:
 
-            logging.info(f"Connecting to Meshtastic device with hostname {TCP_SERVER}")
-            interface = meshtastic.tcp_interface.TCPInterface(hostname=TCP_SERVER)
+            if CONNECTION_TYPE == 'serial':
+                logging.info(f"Connecting to Meshtastic device on serial port {SERIAL_PORT}")
+                interface = meshtastic.serial_interface.SerialInterface(devPath=SERIAL_PORT)
+            else:
+                logging.info(f"Connecting to Meshtastic device with hostname {TCP_SERVER}")
+                interface = meshtastic.tcp_interface.TCPInterface(hostname=TCP_SERVER)
     except Exception as e:
         logging.error(f"Error connecting to Meshtastic device: {e}")
         interface = None
