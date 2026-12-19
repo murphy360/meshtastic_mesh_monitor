@@ -289,7 +289,7 @@ MESHTASTIC_PORT=4404        # MeshMonitor's virtual node port
 - Never point the bot at meshtasticd's port 4403 while MeshMonitor is running:
   meshtasticd serves one TCP client, so one of them would lose the radio.
 
-`docker-compose-meshmonitor-example.yaml` has these settings ready to fill in.
+`docker-compose-example.yaml` runs the whole stack with these settings.
 
 ## Monitoring Features
 
