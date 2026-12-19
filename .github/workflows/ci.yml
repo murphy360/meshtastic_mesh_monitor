@@ -1,5 +1,5 @@
-# CI from murphy360/standards (templates/ci.yml), trimmed for a repository with no build or tests:
-# the secret scan and actionlint, and the fixed-name result job the main ruleset requires.
+# CI from murphy360/standards (templates/ci.yml), trimmed for a repository with no build:
+# the secret scan, actionlint, the unit tests, and the fixed-name result job the main ruleset requires.
 name: ci
 on:
   push:
@@ -24,11 +24,21 @@ jobs:
           # Only the checks that need nothing of the project. standards-check and the lints wait until the
           # project adopts the standard's templates.
           checks: actionlint secret-scan
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Unit tests
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet pytest google-genai
+          .venv/bin/python -m pytest -q tests
   # The one job a ruleset requires (templates/rulesets/main.json).
   result:
     name: result
     if: always()
-    needs: [checks]
+    needs: [checks, tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

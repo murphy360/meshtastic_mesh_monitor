@@ -190,6 +190,12 @@ SERIAL_PORT=/dev/ttyUSB0   # only for CONNECTION_TYPE=serial
 
 # AI Integration (optional)
 GEMINI_API_KEY=your_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+
+# Bot (optional, see "Bot and Autoresponder")
+BOT_ADMIN_NODES=!a1b2c3d4
+BOT_COOLDOWN_SECONDS=30
+BOT_DISABLED_COMMANDS=
 
 # Legacy RSS feeds (optional)
 RSS_FEED_NEWS=https://example.com/rss.xml
@@ -207,16 +213,70 @@ docker run -d \
   meshtastic_mesh_monitor
 ```
 
-## AI Integration
+## Bot and Autoresponder
 
-The monitor can generate intelligent responses using Google Gemini AI:
+The bot answers commands on any channel and by DM, and chats with Gemini when a
+node DMs it something that isn't a command. Channel chatter that isn't a command
+is ignored.
 
-1. **Get an API key** from [Google AI Studio](https://aistudio.google.com/)
-2. **Set the environment variable**:
-   ```bash
-   export GEMINI_API_KEY="your_api_key_here"
-   ```
-3. **Send messages** to the bot and it will respond with AI-generated content
+A message is a command only when it **starts** with the command, so "can you
+trace node abc?" does nothing while "trace node abc" or "!tracenode abc" runs.
+Command replies are sent as plain text; Gemini only writes DM chat replies,
+announcements and RSS/weather summaries.
+
+| Command | Who | What it does |
+|---|---|---|
+| `help` | anyone | Lists the commands you can use |
+| `ping` | anyone | Pong with the monitor's town and your distance |
+| `sitrep` | anyone | Mesh status report |
+| `forecast` (`get forecast`) | anyone | NWS forecast at your node (or the monitor's) |
+| `setnoi` / `removenoi <node>` | admin | Mark or unmark a node of interest |
+| `removenode <node>` | admin | Remove a node from the database and the radio's node list |
+| `requesttelemetry <node>` | admin | Ask a node for device metrics |
+| `tracenode <node>` | admin | Traceroute (one every 30s) |
+| `setaircraft` / `removeaircraft <node>` | admin | Mark or unmark a node as an aircraft |
+| `sendnodeinfo` | admin | Broadcast the monitor's node info |
+| `sendposition <node>` | admin | Send the monitor's position to a node |
+
+`<node>` is a short name, long name, `!id` or node number. Multi-word forms such
+as `trace node` and `set node of interest` still work.
+
+**Admins** are anyone on the admin channel (channel 1), plus the nodes listed in
+`BOT_ADMIN_NODES`, who can also run admin commands from the public channel or by
+DM. Anyone else who tries one by DM is told it is admin only; on a channel it is
+ignored.
+
+**Flood control**: each node gets at most one reply per `BOT_COOLDOWN_SECONDS`
+(default 30). Admins are not throttled. Long replies are split on word
+boundaries into numbered packets of at most 200 bytes.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BOT_ADMIN_NODES` | none | Comma separated admin node IDs (`!a1b2c3d4` or decimal) |
+| `BOT_COOLDOWN_SECONDS` | `30` | Minimum time between replies to one node |
+| `BOT_DISABLED_COMMANDS` | none | Commands to turn off, e.g. `ping` if MeshMonitor answers it |
+| `GEMINI_API_KEY` | none | [Google AI Studio](https://aistudio.google.com/) key. Without it the bot still runs; DMs get a fixed reply and messages go out as written |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model. Change it here when Google [retires a model](https://ai.google.dev/gemini-api/docs/deprecations) |
+| `GEMINI_MAX_OUTPUT_TOKENS` | `256` | Token cap per reply |
+| `GEMINI_MAX_PRIVATE_CHATS` | `20` | DM conversations kept in memory |
+| `GEMINI_MAX_CHAT_TURNS` | `20` | Turns per conversation before it starts over |
+
+### Running behind MeshMonitor
+
+[MeshMonitor](https://github.com/Yeraze/meshmonitor) owns the connection to
+meshtasticd and offers a **virtual node**: a Meshtastic TCP endpoint that other
+clients can share. Point the bot at it instead of meshtasticd:
+
+```bash
+MESHTASTIC_HOST=localhost   # the MeshMonitor host
+MESHTASTIC_PORT=4404        # MeshMonitor's virtual node port
+```
+
+- Enable the virtual node in MeshMonitor's settings and check its port there.
+- MeshMonitor can block admin messages from virtual node clients. `removenode`
+  needs them; the other commands do not.
+- If MeshMonitor's own autoresponder answers `ping`, set
+  `BOT_DISABLED_COMMANDS=ping` so the mesh doesn't get two replies.
 
 ## Monitoring Features
 

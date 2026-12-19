@@ -1,0 +1,43 @@
+from message_utils import chunk_message, utf8_len
+
+
+def test_short_message_is_unchanged():
+    assert chunk_message("pong") == ["pong"]
+
+
+def test_empty_message_sends_nothing():
+    assert chunk_message("   ") == []
+
+
+def test_long_message_splits_on_words_and_fits():
+    text = " ".join(f"word{i}" for i in range(120))
+    chunks = chunk_message(text, max_bytes=100)
+    assert len(chunks) > 1
+    for i, chunk in enumerate(chunks, start=1):
+        assert utf8_len(chunk) <= 100
+        assert chunk.startswith(f"({i}/{len(chunks)}) ")
+    # No word was cut in half
+    rebuilt = " ".join(c.split(") ", 1)[1] for c in chunks)
+    assert rebuilt == text
+
+
+def test_limit_counts_bytes_not_characters():
+    text = "📡 " * 80  # 5 bytes each with the space, 400 bytes total
+    chunks = chunk_message(text, max_bytes=60)
+    assert all(utf8_len(c) <= 60 for c in chunks)
+    assert sum(c.count("📡") for c in chunks) == 80
+
+
+def test_word_longer_than_limit_is_split_on_character_boundaries():
+    url = "https://example.com/" + "é" * 150
+    chunks = chunk_message(url, max_bytes=80)
+    assert all(utf8_len(c) <= 80 for c in chunks)
+    assert "".join(c.split(") ", 1)[1] for c in chunks) == url
+
+
+def test_prefix_grows_past_nine_parts():
+    text = " ".join(["abcdefghij"] * 200)
+    chunks = chunk_message(text, max_bytes=40)
+    assert len(chunks) >= 10
+    assert all(utf8_len(c) <= 40 for c in chunks)
+    assert chunks[-1].startswith(f"({len(chunks)}/{len(chunks)}) ")

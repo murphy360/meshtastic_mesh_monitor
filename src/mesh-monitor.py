@@ -17,6 +17,8 @@ from weather_gov_interface import WeatherGovInterface
 from rss_interface import RSSInterface
 from web_scraper_interface import WebScraperInterface
 from radio_connection import RadioConnectionConfig, connect_with_retry
+import bot_commands
+from message_utils import chunk_message
 
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
@@ -50,8 +52,13 @@ trace_interval = timedelta(hours=6)  # Minimum interval between traces
 log_filename = f"/data/mesh_monitor_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log"
 last_trace_sent_time = datetime.now(timezone.utc) - timedelta(seconds=30)  # Initialize last trace sent time to allow immediate tracing
 
-# Initialize Gemini interface
+# Initialize Gemini interface (AI replies are off when GEMINI_API_KEY is not set)
 gemini_interface = GeminiInterface()
+
+# Bot commands, admin list and per-node cooldown, see bot_commands.py
+bot_config = bot_commands.BotConfig.from_env(public_channel=public_channel_number, admin_channel=admin_channel_number)
+command_parser = bot_commands.CommandParser(disabled=bot_config.disabled_commands)
+bot_cooldown = bot_commands.Cooldown(bot_config.cooldown_seconds)
 
 # Initialize weather interface
 weather_interface = WeatherGovInterface(user_agent="MeshtasticMeshMonitor/1.0")
@@ -151,48 +158,39 @@ def onNodeUpdate(node, interface):
 def onReceiveText(packet, interface):
     logging.info(f"[FUNCTION] onReceiveText")
     from_node_num = packet['from']
-    node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
-    localNode = interface.getNode('^local')
-    channelId = public_channel_number  # Default to public channel TODO I don't know if this is correct
-    if 'channel' in packet:
-        channelId = packet['channel']
+    local_num = interface.getNode('^local').nodeNum
+    if from_node_num == local_num:
+        return  # Ignore our own packets
 
-    if localNode.nodeNum == from_node_num:
-        # Ignore packets from local node
-        return
-
-    logging.info(f"[FUNCTION] onReceiveText from {node_short_name} - {from_node_num} - Channel: {channelId}")
-
-    localNode = interface.getNode('^local')
-
-    if 'decoded' in packet:
-        portnum = packet['decoded']['portnum']
-        payload = packet['decoded']['payload']
-        bitfield = packet['decoded']['bitfield']
-        message_bytes = packet['decoded']['payload']
-        message_string = message_bytes.decode('utf-8')
-        message_id = packet['id']
-        logging.info(f"Portnum: {portnum}, Payload: {payload}, Bitfield: {bitfield}, Message: {message_string}")
-    else:
+    if 'decoded' not in packet:
         logging.info(f"Packet does not contain decoded data")
         return
+    try:
+        message_string = packet['decoded']['payload'].decode('utf-8')
+    except UnicodeDecodeError:
+        logging.warning(f"Text packet from {from_node_num} is not valid UTF-8")
+        return
 
-    if message_string == "👍":
-        logging.info(packet)
+    channel = int(packet.get('channel', public_channel_number))
+    is_direct = packet.get('to') == local_num
+    node_short_name = lookup_short_name(interface, from_node_num)
+    logging.info(f"Text from {node_short_name} - {from_node_num} - channel {channel} - direct {is_direct}: {message_string}")
 
-    if 'toId' in packet:
-        to_id = packet['to']
-        if to_id == localNode.nodeNum: # Message sent directly to local node
-            logging.info(f"Message sent directly to local node from {packet['from']}")
-            reply_to_direct_message(interface, message_string, channelId, packet['from'])
-        elif 'channel' in packet: # Message sent to a channel
-            logging.info(f"Message sent to channel {packet['channel']} from {packet['from']}")
-            channelId = int(packet['channel'])
-            reply_to_message(interface, message_string, message_id, channelId, "^all", from_node_num)
-        elif packet['toId'] == "^all": # Message sent to all nodes
-            logging.info(f"Message broadcast to all nodes from {packet['from']}")
-            reply_to_message(interface, message_string, message_id, 0, "^all", from_node_num)
+    if from_node_num not in interface.nodesByNum:
+        logging.info(f"Ignoring text from unknown node {from_node_num}")
+        return
+
+    decision = bot_commands.decide(command_parser, bot_config, bot_cooldown,
+                                   message_string, from_node_num, channel, is_direct)
+    reply_to = from_node_num if is_direct else "^all"
+    logging.info(f"Bot decision: {decision.action}")
+
+    if decision.action == "command":
+        handle_command(interface, decision.command, channel, reply_to, from_node_num)
+    elif decision.action == "denied":
+        send_message(interface, f"{decision.command.command.name} is for admins only. Send 'help' for commands.", channel, reply_to)
+    elif decision.action == "chat":
+        reply_to_direct_message(interface, message_string, channel, from_node_num)
 
 def onReceivePosition(packet, interface):
     #logging.info(f"[FUNCTION] onReceivePosition")
@@ -742,7 +740,7 @@ def onReceive(packet, interface):
         if new_node:
             send_node_info(interface)
             log_message += f" - New Node Detected"
-            private_message = f"Welcome to the Mesh {node_short_name}! I'm an auto-responder. I'll respond to ping and any direct messages!"
+            private_message = f"Welcome to the Mesh {node_short_name}! I'm an auto-responder. Send 'help' for commands, or DM me to chat."
             send_llm_message(interface, private_message, public_channel_number, from_node_num)
             admin_message = f"New Node Detected: {node_short_name} - {node_long_name} ({from_node_num})"
             send_llm_message(interface, admin_message, admin_channel_number, "^all")
@@ -908,12 +906,14 @@ def lookup_nodes(interface, node_generic_identifier):
 
     nodes = []
     node_generic_identifier = node_generic_identifier.lower()
+    node_generic_identifier = node_generic_identifier.strip()
     for n in interface.nodes.values():
-        node_short_name = n["user"]["shortName"].lower()
-        node_long_name = n["user"]["longName"].lower()
-        node_num = n["num"]
-        node_user_id = n["user"]["id"]
-        
+        user = n.get("user", {})
+        node_short_name = user.get("shortName", "").lower()
+        node_long_name = user.get("longName", "").lower()
+        node_num = str(n["num"])
+        node_user_id = user.get("id", "").lower()
+
         if node_generic_identifier in [node_short_name, node_long_name, node_num, node_user_id]:
             logging.info(f"[FUNCTION] lookup_nodes: Node found: {n['user']['shortName']} - {n['num']}")
             nodes.append(n)
@@ -1075,255 +1075,199 @@ def find_location_by_node_num(interface, node_num):
         str: The location of the local node, or "Unknown" if the location cannot be determined.
     """
     logging.info(f"Finding location for node number {node_num}")
-    nodeLat, nodeLon = None, None
-    for node in interface.nodes.values():
-        if node["num"] == node_num:
-            if 'position' in node:
-                if 'latitude' in node['position'] and 'longitude' in node['position']:
-                    nodeLat = node["position"]["latitude"]
-                    nodeLon = node["position"]["longitude"]
-                else:
-                    return "Unknown"
-            break
-        else:
-            logging.info(f"Node {node_num} not found in interface nodes for geolookup")
-            return "Unknown"
-    if nodeLat is None or nodeLon is None:
+    node = interface.nodesByNum.get(node_num)
+    position = node.get('position', {}) if node else {}
+    if 'latitude' not in position or 'longitude' not in position:
         logging.info(f"Node {node_num} does not have position data for geolookup")
         return "Unknown"
-    else:
-        logging.info(f"Node {node_num} position for geolookup: {nodeLat}, {nodeLon}")   
-        return find_location_by_coordinates(nodeLat, nodeLon)
+    return find_location_by_coordinates(position['latitude'], position['longitude'])
 
 def reply_to_direct_message(interface, message, channel, from_id):
+    """Answer a DM that isn't a command with an AI chat reply."""
     logging.info(f"Replying to direct message: {message}")
-    node = interface.nodesByNum[from_id]
-    short_name = node['user']['shortName']
-    logging.info(f"Short name: {short_name}")
-
+    short_name = lookup_short_name(interface, from_id)
     response_text = gemini_interface.generate_response(message, channel, short_name)
     if not response_text:
-        response_text = "I'm an auto-responder. I'm working on smarter replies, but it's going to be a while! Try sending ping on LongFast."
-    logging.info(f"Response: {response_text}")
+        response_text = f"I'm the {short_name_for_bot()} auto-responder. Send 'help' for commands."
     send_message(interface, response_text, channel, from_id)
-    
-    
-def reply_to_message(interface, message, message_id, channel, to_id, from_id):
+    sitrep.log_message_sent("dm-reply")
+
+
+def short_name_for_bot():
+    return short_name or "mesh monitor"
+
+
+def handle_command(interface, parsed, channel, reply_to, from_id):
     """
-    Reply to a received message.
+    Run one bot command and reply with plain text (no AI rewrite, so numbers
+    and names arrive exactly as computed).
 
     Args:
         interface: The interface to interact with the mesh network.
-        message (str): The received message.
-        channel (int): The channel to send the reply to.
-        to_id (str): The ID of the recipient.
-        from_id (int): The ID of the sender.
+        parsed (ParsedCommand): The command and its argument.
+        channel (int): The channel the request came in on, used for the reply.
+        reply_to: "^all" for a channel request, or the sender's node number for a DM.
+        from_id (int): The node that sent the request.
     """
-    message = message.lower()
-    logging.info(f"Replying to message: {message}")
+    name = parsed.command.name
+    args = parsed.args
+    logging.info(f"Command '{name}' args '{args}' from {from_id} on channel {channel}")
+
+    def reply(text):
+        send_message(interface, text, channel, reply_to)
+
+    if parsed.command.takes_node and not args:
+        reply(f"Usage: {parsed.command.help}")
+        return
+
+    handler = COMMAND_HANDLERS.get(name)
+    if handler is None:
+        logging.error(f"No handler for command {name}")
+        return
+    try:
+        handler(interface, args, channel, reply_to, from_id, reply)
+    except Exception as e:
+        logging.error(f"Error running command {name}: {e}")
+        reply(f"{name} failed, sorry. The admins have been told.")
+        send_message(interface, f"Command {name} {args} from {lookup_short_name(interface, from_id)} failed: {e}", admin_channel_number, "^all")
+
+
+def cmd_help(interface, args, channel, reply_to, from_id, reply):
+    reply(command_parser.help_text(bot_commands.is_admin(bot_config, from_id, channel)))
+
+
+def cmd_ping(interface, args, channel, reply_to, from_id, reply):
+    from_node = interface.nodesByNum[from_id]
+    local_num = interface.getNode('^local').nodeNum
+    local_node = interface.nodesByNum[local_num]
+    location = find_location_by_node_num(interface, local_num)
+    distance = find_distance_between_nodes(interface, from_id, local_num)
+    text = f"{from_node['user']['shortName']} this is {local_node['user']['shortName']}, pong"
+    if location != "Unknown":
+        text += f" from {location}"
+    if distance != "Unknown":
+        text += f". Distance: {round(distance, 2)} miles"
+    reply(text)
+    sitrep.log_message_sent("ping-pong")
+
+
+def cmd_sitrep(interface, args, channel, reply_to, from_id, reply):
+    sitrep.update_sitrep(interface)
+    sitrep.send_report(interface, channel, reply_to)
+    sitrep.log_message_sent("sitrep-requested")
+
+
+def cmd_forecast(interface, args, channel, reply_to, from_id, reply):
     from_node = interface.nodesByNum[from_id]
     local_node = interface.nodesByNum[interface.getNode('^local').nodeNum]
-    #logging.info(f"From Node: {from_node}")
+    for node in (from_node, local_node):
+        position = node.get('position', {})
+        if 'latitude' in position and 'longitude' in position:
+            send_weather_forecast(interface, position['latitude'], position['longitude'],
+                                  from_node['user']['shortName'], from_node['user']['longName'], channel)
+            sitrep.log_message_sent("weather-forecast-requested")
+            return
+    reply("No forecast: neither your node nor mine has a position. Turn on position sharing and try again.")
+    send_message(interface, f"Forecast request from {from_node['user']['shortName']} failed: no position for either node.", admin_channel_number, "^all")
 
-    if message == "ping":
-        logging.info(f"Processing ping request from {from_node['user']['shortName']} - {from_node['num']}")
-        #send_thumbs_up_reply(interface, channel, message_id, to_id)
-        location = find_location_by_node_num(interface, local_node['num'])
-        distance = find_distance_between_nodes(interface, from_node['num'], local_node['num'])
-        
-        if distance != "Unknown":
-            distance = round(distance, 2)
-            send_llm_message(interface, f"[Don't change this message too much. I like the format] {from_node['user']['shortName']} this is {local_node['user']['shortName']}, Pong from {location}. Distance: {distance} miles", channel, to_id)
-        elif location != "Unknown":
-            send_llm_message(interface, f"[Don't change this message too much. I like the format] {from_node['user']['shortName']} this is {local_node['user']['shortName']}, Pong from {location}", channel, to_id)
-        else:
-            send_llm_message(interface, "Pong", channel, to_id)
-        sitrep.log_message_sent("ping-pong")
-        return
 
-    elif message == "sitrep":
-        sitrep.update_sitrep(interface)
-        sitrep.send_report(interface, channel, to_id)
-        sitrep.log_message_sent("sitrep-requested")
-        return
+def _find_node_or_reply(interface, args, reply):
+    node = lookup_node(interface, args)
+    if not node:
+        reply(f"Node {args} not found. Use its short name, long name or !id.")
+    return node
 
-    elif message == "get forecast" or message == "getforecast" or message == "forecast":
-        logging.info(f"Processing weather forecast request from {from_node['user']['shortName']} - {from_node['num']}")
-        
-        try:
-            # Setup variables for location
-            wx_lat, wx_lon = None, None
-            
-            # First try to get the location of the requesting node
-            if 'position' in from_node and 'latitude' in from_node['position'] and 'longitude' in from_node['position']:
-                logging.info(f"Requesting node has position data: {from_node['position']}")
-                wx_lat = from_node['position']['latitude']
-                wx_lon = from_node['position']['longitude']
-            # If the requesting node does not have position data, try to use the local node's position
-            elif 'position' in local_node and 'latitude' in local_node['position'] and 'longitude' in local_node['position']:
-                logging.info(f"Requesting node does not have position data, using local node's position")
-                wx_lat = local_node['position']['latitude']
-                wx_lon = local_node['position']['longitude']
-            # If neither node has position data, we cannot get a forecast
-            else:
-                logging.error("Requesting node nor Local node have position data, cannot get forecast")
-                send_llm_message(interface, "I can't provide a forecast because I don't have location information. Please ensure your node has GPS coordinates or manually set your location.", channel, to_id)
-                admin_message = f"Weather forecast request from {from_node['user']['shortName']} - {from_node['num']} failed due to missing position data for both requesting and local nodes."
-                send_llm_message(interface, admin_message, admin_channel_number, "^all")
-                return
-            
-            # If we have coordinates, get and send the forecast
-            if wx_lat is not None and wx_lon is not None:
-                send_weather_forecast(interface, wx_lat, wx_lon, from_node['user']['shortName'], from_node['user']['longName'], channel)
-                sitrep.log_message_sent("weather-forecast-requested")
-            else:
-                logging.error("No valid coordinates found for weather forecast")
-                send_llm_message(interface, "I can't provide a forecast because I don't have location information. Please ensure your node has GPS coordinates or manually set your location.", channel, to_id)
-        
-        except Exception as e:
-            logging.error(f"Error getting weather forecast: {e}")
-            send_llm_message(interface, f"I encountered an error getting the weather forecast. Please try again later.", channel, to_id)
-        return
 
-    elif "set node of interest" in message or "setnoi" in message:
-        logging.info("Setting node of interest")
-        node_short_name = message.split(" ")[-1].lower()
-        send_llm_message(interface, f"Setting {node_short_name} as a node of interest", channel, to_id)
-        node = lookup_node(interface, node_short_name)
-        if node:
-            db_helper.set_node_of_interest(node, True)
-            send_llm_message(interface, f"{node_short_name} is now a node of interest", channel, to_id)
-            sitrep.log_message_sent("node-of-interest-set")
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found. Please use the short name", channel, to_id)
-        return
+def cmd_set_noi(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        db_helper.set_node_of_interest(node, True)
+        reply(f"{node['user']['shortName']} is now a node of interest")
+        sitrep.log_message_sent("node-of-interest-set")
 
-    elif "remove node of interest" in message or "removenoi" in message:
-        logging.info("Removing node of interest")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        if node:
-            db_helper.set_node_of_interest(node, False)
-            send_llm_message(interface, f"{node_short_name} is no longer a node of interest", channel, to_id)
-            sitrep.log_message_sent("node-of-interest-unset")
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found", channel, to_id)
-        return
-    
-    elif "remove node" in message or "removenode" in message:
-        logging.info("Removing node")
-        
-        node_short_name = message.split(" ")[-1]
-        nodes = lookup_nodes(interface, node_short_name)
-        log_message = ""
-        if len(nodes) > 0:
-            for node in nodes:
-                logging.info(f"Removing node {node['user']['shortName']} - {node['num']}")
-                log_message += f"Removing node {node['user']['shortName']} - {node['num']} from my database\n"
-                db_helper.remove_node(node)
-                if node['num'] in interface.nodesByNum:
-                    logging.info(f"Removing node {node['user']['shortName']} - {node['num']} from interface")
-                    local_node = interface.getNode('^local')
-                    local_node.removeNode(node['num'])
-                try:
-                    deleted_node = lookup_node(interface, node_short_name)
-                    if deleted_node:
-                        logging.info(f"Node {node_short_name} still exists after removal.")
-                    else:
-                        logging.info(f"Node {node_short_name} successfully removed")
-                except Exception as e:
-                    logging.error(f"Error looking up node {node_short_name} after removal: {e}")
-            
-            send_llm_message(interface, log_message, channel, to_id)
-            sitrep.log_message_sent("node-removed")
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found. Unable to remove from my database.", channel, to_id)
 
-        return
-    
-    # Request Telemetry from a node
-    elif "request telemetry" in message or "requesttelemetry" in message:
-        logging.info("Requesting telemetry")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        want_response = True
+def cmd_remove_noi(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        db_helper.set_node_of_interest(node, False)
+        reply(f"{node['user']['shortName']} is no longer a node of interest")
+        sitrep.log_message_sent("node-of-interest-unset")
 
-        if node:
-            sitrep.log_message_sent("telemetry-requested")
-            try:
-                interface.sendTelemetry(node['num'], want_response, public_channel_number, "device_metrics")
-                logging.info(f"Telemetry request sent to node {node_short_name} - {node['num']}")
-            except Exception as e:
-                logging.error(f"Error sending telemetry request to node {node_short_name}: {e}")
-                return
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found in my database. Unable to send telemetry request.", channel, to_id)
-        return
-    
-    # Trace Node
-    elif "trace node" in message or "tracenode" in message:
-        logging.info("Tracing node")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        if node:
-            sitrep.log_message_sent("node-traced")
-            hop_limit = 2
-            if "hopsAway" in node:
-                hop_limit = int(node["hopsAway"]) + 1
-            if hop_limit < 1:
-                hop_limit = 1
-            send_trace_route(interface, node['num'], channel, hop_limit)
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found in my database. Unable to send traceroute request.", channel, to_id)
-        return
 
-    elif "set aircraft" in message or "setaircraft" in message:
-        logging.info("Setting aircraft")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        if node:
-            db_helper.set_aircraft(node, True)
-            send_llm_message(interface, f"Node {node_short_name} is now set as an aircraft", channel, to_id)
-            sitrep.log_message_sent("aircraft-set")
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found", channel, to_id)
+def cmd_remove_node(interface, args, channel, reply_to, from_id, reply):
+    nodes = lookup_nodes(interface, args)
+    if not nodes:
+        reply(f"Node {args} not found. Nothing removed.")
         return
+    removed = []
+    for node in nodes:
+        logging.info(f"Removing node {node['user']['shortName']} - {node['num']}")
+        db_helper.remove_node(node)
+        if node['num'] in interface.nodesByNum:
+            interface.getNode('^local').removeNode(node['num'])
+        removed.append(f"{node['user']['shortName']} ({node['user']['id']})")
+    reply("Removed " + ", ".join(removed))
+    sitrep.log_message_sent("node-removed")
 
-    elif "remove aircraft" in message or "removeaircraft" in message:
-        logging.info("Removing aircraft")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        if node:
-            db_helper.set_aircraft(node, False)
-            send_llm_message(interface, f"Node {node_short_name} is no longer set as an aircraft", channel, to_id)
-            sitrep.log_message_sent("aircraft-removed")
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found", channel, to_id)
-        return
-    
-    elif "sendnodeinfo" in message or "send node info" in message:
-        logging.info("Sending node info")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        if node:
-            send_llm_message(interface, f"Requesting node Info for {node_short_name}", channel, to_id)
-            send_node_info(interface)
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found in my database. Unable to send node info request.", channel, to_id)
-    
-    elif "send position" in message or "sendposition" in message:
-        logging.info("Sending position request")
-        node_short_name = message.split(" ")[-1]
-        node = lookup_node(interface, node_short_name)
-        if node:
-            send_position_request(interface, node['num'])
-        else:
-            send_llm_message(interface, f"Node {node_short_name} not found in my database. Unable to send position request.", channel, to_id)
-        return
-    
-    else:
-        logging.info(f"Message not recognized: {message}. Not replying.")
-        return
+
+def cmd_request_telemetry(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        interface.sendTelemetry(node['num'], True, public_channel_number, "device_metrics")
+        reply(f"Telemetry requested from {node['user']['shortName']}")
+        sitrep.log_message_sent("telemetry-requested")
+
+
+def cmd_trace_node(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        hop_limit = max(1, int(node.get("hopsAway", 1)) + 1)
+        sitrep.log_message_sent("node-traced")
+        send_trace_route(interface, node['num'], channel, hop_limit, reply_to)
+
+
+def cmd_set_aircraft(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        db_helper.set_aircraft(node, True)
+        reply(f"{node['user']['shortName']} is now set as an aircraft")
+        sitrep.log_message_sent("aircraft-set")
+
+
+def cmd_remove_aircraft(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        db_helper.set_aircraft(node, False)
+        reply(f"{node['user']['shortName']} is no longer set as an aircraft")
+        sitrep.log_message_sent("aircraft-removed")
+
+
+def cmd_send_node_info(interface, args, channel, reply_to, from_id, reply):
+    reply("Sent my node info" if send_node_info(interface) else "Couldn't send my node info, see the log")
+
+
+def cmd_send_position(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        send_position_request(interface, node['num'])
+        reply(f"Sent my position to {node['user']['shortName']}")
+
+
+COMMAND_HANDLERS = {
+    "help": cmd_help,
+    "ping": cmd_ping,
+    "sitrep": cmd_sitrep,
+    "forecast": cmd_forecast,
+    "setnoi": cmd_set_noi,
+    "removenoi": cmd_remove_noi,
+    "removenode": cmd_remove_node,
+    "requesttelemetry": cmd_request_telemetry,
+    "tracenode": cmd_trace_node,
+    "setaircraft": cmd_set_aircraft,
+    "removeaircraft": cmd_remove_aircraft,
+    "sendnodeinfo": cmd_send_node_info,
+    "sendposition": cmd_send_position,
+}
 
 def send_trace_route_proto(interface, node_num, channel, hop_limit=1):
     """
@@ -1347,14 +1291,17 @@ def send_trace_route_proto(interface, node_num, channel, hop_limit=1):
     )
     
 
-def send_trace_route(interface, node_num, channel, hop_limit=1):
+def send_trace_route(interface, node_num, channel, hop_limit=1, reply_to="^all"):
     """
-    Send a traceroute request to a specified node on public channel. Sends response to the channel that the request was received on.
+    Send a traceroute request to a node on the public channel, and report on
+    the channel (or DM) the request came from. At most one trace every 30s.
 
     Args:
         interface: The interface to interact with the mesh network.
         node_num (int): The number of the node to trace.
-        channel (int): The channel to send responses to. 
+        channel (int): The channel to send status messages to.
+        hop_limit (int): The maximum number of hops to trace.
+        reply_to: "^all" or the node number to send status messages to.
     """
     global last_trace_sent_time
     short_name = lookup_short_name(interface, node_num)
@@ -1363,27 +1310,20 @@ def send_trace_route(interface, node_num, channel, hop_limit=1):
         now = datetime.now(timezone.utc)
         time_since_last_trace = now - last_trace_sent_time
         if time_since_last_trace < timedelta(seconds=30):
-            logging.info(f"Traceroute request to node {node_num} skipped due to rate limiting (30 Seconds). Last trace sent {time_since_last_trace} ago.")
-            response_text = f"Traceroute request to node {node_num} skipped due to rate limiting (30 Seconds). Last trace sent {time_since_last_trace} ago."
-            send_llm_message(interface, response_text, channel, "^all")
+            wait = 30 - int(time_since_last_trace.total_seconds())
+            send_message(interface, f"A trace is already running. Try {short_name} again in {wait}s.", channel, reply_to)
         else:
-            last_trace_sent_time = now  # Update last trace sent time
-            logging.info(f"Sending traceroute request to node {node_num} / {short_name} on channel {channel} with hop limit {hop_limit} and updating last trace sent time: {last_trace_sent_time}")
-            response_text = f"DPMM is sending a traceroute request to {node_num} / {short_name} with hop limit {hop_limit}. This will take a few seconds to complete or may time out. Please be patient."
-            send_llm_message(interface, response_text, channel, "^all")
+            last_trace_sent_time = now
+            send_message(interface, f"Tracing {short_name} with hop limit {hop_limit}. This can take a while or time out.", channel, reply_to)
             interface.sendTraceRoute(node_num, hop_limit, public_channel_number)
             logging.info(f"Traceroute completed {node_num} on channel {channel} with hop limit {hop_limit}")
-            
+
     except Exception as e:
         logging.error(f"Error sending traceroute request: {e}")
         if "Timed out waiting for traceroute" in str(e):
-            response_text = f"Traceroute request to node {node_num} timed out"
-            send_llm_message(interface, response_text, channel, "^all")
-        else: 
-            admin_message = f"Error sending traceroute request to node {node_num} - {short_name}: {e}"
-            send_llm_message(interface, admin_message, admin_channel_number, "^all")
-        
-    logging.info(f"leaving send_trace_route")
+            send_message(interface, f"Trace to {short_name} timed out", channel, reply_to)
+        else:
+            send_message(interface, f"Error tracing {node_num} - {short_name}: {e}", admin_channel_number, "^all")
 
 def send_llm_callback(message, channel, to_id, file_path=None, url=None):
     """
@@ -1445,107 +1385,51 @@ def send_llm_message_with_url(interface, message, channel, to_id, url):
 
 def send_llm_message(interface, message, channel, to_id):
     """
-    Send a message to the LLM and receive a response.
+    Send a message after Gemini rewrites it in the bot's voice. Used for
+    announcements, alerts and summaries. Command replies use send_message so
+    their facts aren't changed. When the AI is off or fails, the original
+    text is sent.
+
     Args:
         interface: The interface to interact with the mesh network.
         message (str): The message to send.
         channel (int): The channel to send the message to.
-        to_id (str): The ID of the recipient.
+        to_id: "^all", or a node number for a DM.
     """
-    logging.info(f"send_llm_message called with message: {message}, channel: {channel}, to_id: {to_id}")
-
-    # Generate response using Gemini interface
-    response_text = gemini_interface.generate_response(message, channel)
-    
-    if response_text:
-        logging.info(f"Generated response: {response_text}")
-    else:
-        logging.error("No response generated by the AI model. Sending original message.")
-        response_text = message
-
-    send_message(interface, response_text, channel, to_id)
-
-def send_llm_message(interface, message, channel, to_id):
-    """
-    Send a message to the LLM and receive a response.
-    Args:
-        interface: The interface to interact with the mesh network.
-        message (str): The message to send.
-        channel (int): The channel to send the message to.
-        to_id (str): The ID of the recipient.
-    """
-
     try:
-        # Get node short name if to_id is not "^all"
         node_short_name = None
-        response_text = "No response generated by the AI model."
-
-        # if to_id is "^all", we will send the message to all nodes (if it's an int, we will send it to that node)
         if isinstance(to_id, int):
-            try:
-                node = interface.nodesByNum[to_id]
-                node_short_name = node['user']['shortName']
-                response_text = gemini_interface.generate_response(message, channel, node_short_name)
-            except:
-                logging.warning(f"Could not get short name for node {to_id}")
-        else:
-            logging.info(f"Sending message to all nodes: {message}")
-            # Generate response using Gemini interface
-            response_text = gemini_interface.generate_response(message, channel)
-        
-        if response_text:
-            message = response_text
-        else:
-            logging.error("No response generated by the AI model. Sending original message.")
-        
-        send_message(interface, message, channel, to_id)
-            
+            node_short_name = lookup_short_name(interface, to_id)
+        response_text = gemini_interface.generate_response(message, channel, node_short_name)
+        send_message(interface, response_text or message, channel, to_id)
     except Exception as e:
         logging.error(f"Error in send_llm_message: {e}")
 
+
 def send_message(interface, message, channel, to_id):
     """
-    Send a message to a specified channel and node.
+    Send text to a channel or node, split into numbered packets on word
+    boundaries when it is too long for one (see message_utils.chunk_message).
 
     Args:
         interface: The interface to interact with the mesh network.
         message (str): The message to send.
         channel (int): The channel to send the message to.
-        to_id (str): The ID of the recipient.
+        to_id: "^all", or a node number for a DM.
     """
-    # Split every message into chunks of no more than 200 characters
-    if len(message) > 240:
-        message_chunks = [message[i:i + 200] for i in range(0, len(message), 200)]
-        total_messages = len(message_chunks)
-        logging.info(f"Message is too long ({len(message)} characters). Splitting into {total_messages} chunks of 200 characters each.")
-        current_chunk = 1
-        for chunk in message_chunks:
-            logging.info(f"Sending chunk {current_chunk}/{total_messages}: {chunk}")
-            chunk = f"({current_chunk}/{total_messages}) {chunk}"
-            try:
-                interface.sendText(chunk, channelIndex=channel, destinationId=to_id)
-            except Exception as e:
-                logging.error(f"Error sending chunk: {e}")
-                return
-            current_chunk += 1
-    else:
-        logging.info(f"Sending message: {message} to channel {channel} and node {to_id}. Length: {len(message)}")
-        
+    chunks = chunk_message(message)
+    if len(chunks) > 1:
+        logging.info(f"Message is {len(message.encode('utf-8'))} bytes, sending as {len(chunks)} packets")
+    for chunk in chunks:
         try:
-            sent_message = interface.sendText(message, channelIndex=channel, destinationId=to_id)
-            logging.info(f"Sent message: {sent_message}")
-
+            interface.sendText(chunk, channelIndex=channel, destinationId=to_id)
         except Exception as e:
-            if "Data payload too big" in str(e):
-                logging.error("Message too long to send. Please shorten the message.")
-                send_llm_message(interface, f"[Message too long to send. Please shorten further] {message}.", channel, to_id)
-                return
             logging.error(f"Error sending message: {e}")
             return
-        node_name = to_id
-        if to_id != "^all":
-            node_name = lookup_short_name(interface, to_id)
-        logging.info(f"Packet Sent: {message} to channel {channel} and node {node_name}")
+        if len(chunks) > 1:
+            time.sleep(1)  # Keep the parts in order and give the mesh a moment
+    node_name = to_id if to_id == "^all" else lookup_short_name(interface, to_id)
+    logging.info(f"Packet Sent: {message} to channel {channel} and node {node_name}")
 
 def send_thumbs_up_reply(interface, channel, original_message_id, to_id):
     """
@@ -1651,21 +1535,20 @@ def send_node_info(interface):
         logging.info(f"User role: {user.role}")
         user.role = config_pb2.Config.DeviceConfig.Role.Value(me['role'])
     try:
-        logging.info("Inside Try")
         interface.sendData(
             user,
-            destinationId=public_channel_number,
+            destinationId=BROADCAST_NUM,
             portNum=meshtastic.portnums_pb2.NODEINFO_APP,
             wantAck=False,
-            wantResponse=True
+            wantResponse=True,
+            channelIndex=public_channel_number
         )
-        logging.info("Outside try")
-        logging.info(f"Node info request sent to node {node_num}")
+        logging.info("Node info broadcast on the public channel")
+        return True
     except Exception as e:
-        logging.error(f"Error sending node info to {node_num}: {e}")
-        send_llm_message(interface, f"Error sending node info to node {node_num}: {e}", admin_channel_number, "^all")
-        return
-    
+        logging.error(f"Error broadcasting node info: {e}")
+        return False
+
 def send_weather_forecast_if_needed(interface, channel):
     """
     Check if a weather forecast needs to be sent and send it if necessary.
