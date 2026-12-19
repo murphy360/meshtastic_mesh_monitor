@@ -272,7 +272,7 @@ boundaries into numbered packets of at most 200 bytes.
 | `GEMINI_MAX_OUTPUT_TOKENS` | `256` | Token cap per reply |
 | `GEMINI_MAX_PRIVATE_CHATS` | `20` | DM conversations kept in memory |
 | `GEMINI_MAX_CHAT_TURNS` | `20` | Turns per conversation before it starts over |
-| `LOG_REVIEW_HOUR_UTC` | `16` | When the daily log review runs (16 UTC is 8 AM Pacific in winter) |
+| `LOG_REVIEW_HOUR_UTC` | `13` | When the daily log review runs (13 UTC is 8 AM Eastern in winter, 9 AM in summer) |
 | `LOG_REVIEW_DIR` | `/data` | Where the daily review files go |
 
 **Daily log review**: the bot counts every warning and error it logs, grouped

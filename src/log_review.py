@@ -9,7 +9,7 @@ channel, then starts counting again.
 
 Environment variables:
     LOG_REVIEW_HOUR_UTC    Hour of the day (UTC) to send the review
-                           (default: 16, which is 8 AM Pacific in winter).
+                           (default: 13, which is 8 AM Eastern in winter).
     LOG_REVIEW_DIR         Where the daily review files go (default: /data).
 """
 
@@ -93,7 +93,7 @@ class DailyLogReview:
     def __init__(self, collector, env=None, clock=lambda: datetime.now(timezone.utc)):
         env = os.environ if env is None else env
         self.collector = collector
-        self.hour = int(env.get("LOG_REVIEW_HOUR_UTC", 16))
+        self.hour = int(env.get("LOG_REVIEW_HOUR_UTC", 13))
         self.directory = env.get("LOG_REVIEW_DIR", "/data")
         self.clock = clock
         self.next_run = self._next_after(clock())
