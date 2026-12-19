@@ -1,0 +1,28 @@
+# Mesh Monitor bot as a client of MeshMonitor (https://github.com/Yeraze/meshmonitor).
+#
+# MeshMonitor owns the one TCP connection meshtasticd allows (port 4403) and
+# shares the radio through its virtual node (port 4404). The bot must connect to
+# the virtual node, never to 4403, or it will knock MeshMonitor off the radio.
+#
+# MeshMonitor's own autoresponder answers fixed-text replies such as ping, so
+# ping is turned off here. The bot keeps Gemini DM chat, weather, SITREP, RSS
+# and the admin node commands. See README.md, "Running behind MeshMonitor".
+
+services:
+  mesh-monitor:
+    image: meshtastic_mesh_monitor
+    container_name: meshtastic_mesh_monitor
+    restart: unless-stopped
+    environment:
+      - CONNECTION_TYPE=tcp
+      - MESHTASTIC_HOST=localhost          # the MeshMonitor host
+      - MESHTASTIC_PORT=4404               # MeshMonitor's virtual node, not meshtasticd's 4403
+      - GEMINI_API_KEY=your_gemini_api_key
+      - BOT_ADMIN_NODES=!a1b2c3d4          # your own nodes, comma separated
+      - BOT_DISABLED_COMMANDS=ping         # MeshMonitor's autoresponder answers it
+      # - BOT_COOLDOWN_SECONDS=30
+      # - GEMINI_MODEL=gemini-3.5-flash-lite
+    volumes:
+      - ~/mesh-monitor/data:/data
+      - ./config.json:/config.json:ro
+    network_mode: host

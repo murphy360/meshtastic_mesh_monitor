@@ -277,6 +277,10 @@ MESHTASTIC_PORT=4404        # MeshMonitor's virtual node port
   needs them; the other commands do not.
 - If MeshMonitor's own autoresponder answers `ping`, set
   `BOT_DISABLED_COMMANDS=ping` so the mesh doesn't get two replies.
+- Never point the bot at meshtasticd's port 4403 while MeshMonitor is running:
+  meshtasticd serves one TCP client, so one of them would lose the radio.
+
+`docker-compose-meshmonitor-example.yaml` has these settings ready to fill in.
 
 ## Monitoring Features
 
