@@ -279,13 +279,15 @@ class WeatherGovInterface:
             logging.error(f"Error fetching current conditions: {e}")
             return {"error": str(e)}
     
-    def get_forecast_string(self, latitude: float, longitude: float) -> str:
+    def get_forecast_string(self, latitude: float, longitude: float, short: bool = False) -> str:
         """
-        Format forecast data into a simple human-readable string.
-        
+        Format the next three forecast periods as text.
+
         Args:
-            forecast_data: The forecast data from get_forecast()
-            
+            latitude, longitude: Where to forecast.
+            short: Use NWS's short forecast ("Snow Showers"), which fits one
+                mesh packet, instead of the detailed paragraph.
+
         Returns:
             A formatted string with the forecast
         """
@@ -304,7 +306,8 @@ class WeatherGovInterface:
             for i in range(3):
                 if i < len(periods):
                     period = periods[i]
-                    result += f"{period['name']}: {period['detailedForecast']}, {period['temperature']}{period['temperatureUnit']}. "
+                    text = period['shortForecast'] if short else period['detailedForecast']
+                    result += f"{period['name']}: {text}, {period['temperature']}{period['temperatureUnit']}. "
 
             return result
             

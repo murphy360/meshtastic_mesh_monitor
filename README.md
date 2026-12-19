@@ -230,8 +230,11 @@ is ignored.
 
 A message is a command only when it **starts** with the command, so "can you
 trace node abc?" does nothing while "trace node abc" or "!tracenode abc" runs.
-Command replies are sent as plain text; Gemini only writes DM chat replies,
-announcements and RSS/weather summaries.
+Gemini is used for one thing: replying to DMs that aren't commands. Everything
+else (command replies, announcements, weather alerts, RSS and web items) goes
+out as plain text, so names, numbers and links are never reworded. The bot's
+name in those replies comes from its own node, so renaming the node renames the
+bot (checked every minute; open conversations start over).
 
 | Command | Who | What it does |
 |---|---|---|
@@ -269,6 +272,18 @@ boundaries into numbered packets of at most 200 bytes.
 | `GEMINI_MAX_OUTPUT_TOKENS` | `256` | Token cap per reply |
 | `GEMINI_MAX_PRIVATE_CHATS` | `20` | DM conversations kept in memory |
 | `GEMINI_MAX_CHAT_TURNS` | `20` | Turns per conversation before it starts over |
+| `LOG_REVIEW_HOUR_UTC` | `13` | When the daily log review runs (13 UTC is 8 AM Eastern in winter, 9 AM in summer) |
+| `LOG_REVIEW_DIR` | `/data` | Where the daily review files go |
+
+**Daily log review**: the bot counts every warning and error it logs, grouped
+so a repeated problem is one line. Once a day it writes
+`/data/log_review_YYYY-MM-DD.txt` (each problem, how often, and an example)
+and sends a one-line summary to the admin channel.
+
+With `LOG_REVIEW_GITHUB_TOKEN` set (a fine-grained token with Issues read and
+write on this repository), each kind of error also becomes a GitHub issue
+labelled `log-review`. An error that already has an open issue gets a comment
+with the day's count; close the issue once it's fixed.
 
 ### Running behind MeshMonitor
 

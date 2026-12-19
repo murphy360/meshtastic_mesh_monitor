@@ -1,10 +1,15 @@
 """
-Gemini, for DM chat replies and for summarizing RSS items, PDFs and weather.
+Gemini, used only for one thing: replying to direct messages that aren't
+commands. Everything else the bot sends (announcements, alerts, RSS items,
+command replies) goes out as plain text, so its facts are never reworded.
+
+The bot's name comes from its own node (set_identity), so renaming the node in
+MeshMonitor or the app renames the bot.
 
 Environment variables:
     GEMINI_API_KEY              Google AI Studio key. Without it the bot still
-                                runs: generate_response returns None and
-                                callers send their own text unchanged.
+                                runs: reply_to_dm returns None and the
+                                caller sends a fixed reply.
     GEMINI_MODEL                Model name (default: gemini-3.5-flash-lite).
     GEMINI_MAX_OUTPUT_TOKENS    Token cap per reply (default: 256). Replies are
                                 also asked to stay under 200 characters, and
@@ -27,6 +32,26 @@ except ImportError:  # Lets the rest of the monitor (and the tests) run without 
     types = None
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+MAX_MESSAGE_LENGTH = 200
+
+
+def build_responder_prompt(long_name, short_name, node_id, location, their_long_name, their_short_name, help_text):
+    """The system prompt for a DM conversation with one node."""
+    return (
+        f"You are {long_name} ({short_name}, node {node_id}), the automated station on a "
+        f"Meshtastic LoRa mesh in {location}. Messages travel over slow, shared radio, so "
+        "every word costs airtime.\n\n"
+        "Style: a friendly, experienced radio operator. Plain words, warm and brief. "
+        f"Each reply must be under {MAX_MESSAGE_LENGTH} characters. No markdown, hashtags or "
+        "sign-offs such as \"Roger that\" or \"Over\". At most one emoji, only if it adds "
+        "meaning. Never invent names, numbers, positions, times or links. If you don't "
+        "know, say so.\n\n"
+        f"You are chatting by direct message with {their_long_name} ({their_short_name}). "
+        "Answer what they ask, briefly. You can't see live mesh data in this chat, so don't "
+        "make up node lists, signal reports or positions; point them to a command instead. "
+        f"Commands they can send: {help_text}. If they ask who you are: you're {long_name} ({short_name}), the "
+        "mesh's automated station."
+    )
 
 
 class _Chat:
@@ -47,157 +72,83 @@ class _Chat:
 
 
 class GeminiInterface:
-    def __init__(self, location: str = "Unknown Location", env=None):
+    def __init__(self, env=None):
         env = os.environ if env is None else env
         self.gemini_api_key = env.get('GEMINI_API_KEY')
         self.model = env.get('GEMINI_MODEL') or DEFAULT_MODEL
-        self.location = location
-        self.max_message_length = 200  # Maximum message length for transmission
         self.max_output_tokens = int(env.get('GEMINI_MAX_OUTPUT_TOKENS', 256))
         self.max_private_chats = int(env.get('GEMINI_MAX_PRIVATE_CHATS', 20))
         self.max_chat_turns = int(env.get('GEMINI_MAX_CHAT_TURNS', 20))
-        self.update_base_system_instruction()
-        self.private_chats: "OrderedDict[str, _Chat]" = OrderedDict()
+        self.long_name = "Mesh Monitor"
+        self.short_name = "MON"
+        self.node_id = "unknown"
+        self.location = "an unknown location"
+        self.help_text = "help"
+        self.private_chats: "OrderedDict[int, _Chat]" = OrderedDict()
 
         self.gemini_client = None
         if not self.gemini_api_key:
-            logging.warning("GEMINI_API_KEY not set: AI replies are off, messages are sent as written")
+            logging.warning("GEMINI_API_KEY not set: AI replies to DMs are off")
         elif genai is None:
-            logging.warning("google-genai is not installed: AI replies are off")
+            logging.warning("google-genai is not installed: AI replies to DMs are off")
         else:
             self.gemini_client = genai.Client(api_key=self.gemini_api_key)
             logging.info(f"Gemini model: {self.model}")
-        self._create_channel_chats()
 
     @property
     def enabled(self) -> bool:
         return self.gemini_client is not None
 
-    def update_base_system_instruction(self):
-        """Update the base system instruction with the current location"""
-        self.base_system_instruction = (
-            "You are an AI named DPMM (Don't Panic Mesh Monitor). "
-            "You are a knowledgeable and professional radio enthusiast. "
-            f"You are currently located in {self.location}. "
-            "Don't ever say 'Roger That'. "
-            "You will be given messages to transmit on a mesh network. Send them as if they were from you. "
-            "All responses must only include the finalized message, ready for broadcast. "
-            "You may use acronyms selectively to shorten messages, but do not write entire messages in acronyms. "
-            "Don't create links or URLs that weren't already provided to you in the message. "
-            "If including links, ensure they are complete and functional. Never create shortened links or URLs. Do wrap them in quotes if they are not already wrapped to ensure they are treated as a single link. "
-            f"All responses must be less than {self.max_message_length} characters or they will not be transmitted or received. "
+    def set_identity(self, long_name=None, short_name=None, node_id=None, location=None, help_text=None):
+        """
+        Set who the bot is, from its own node. Conversations start over when
+        anything changes, so the model never keeps using an old name.
+        """
+        new = (
+            long_name or self.long_name,
+            short_name or self.short_name,
+            node_id or self.node_id,
+            location if location and location != "Unknown" else self.location,
+            help_text or self.help_text,
         )
-
-    def update_location(self, new_location: str):
-        """Update the bot's location and recreate the chat models"""
-        if new_location == self.location:
+        current = (self.long_name, self.short_name, self.node_id, self.location, self.help_text)
+        if new == current:
             return
-        logging.info(f"Updating location from {self.location} to {new_location}")
-        self.location = new_location
-        self.update_base_system_instruction()
-        self._create_channel_chats()
-        self.private_chats.clear()  # Recreated with the new location on next use
+        logging.info(f"Bot identity: {new[0]} ({new[1]}, {new[2]}) in {new[3]}")
+        self.long_name, self.short_name, self.node_id, self.location, self.help_text = new
+        self.private_chats.clear()
 
-    def _config(self, system_instruction: str):
-        return types.GenerateContentConfig(
-            system_instruction=system_instruction,
+    def system_prompt(self, their_long_name: str, their_short_name: str) -> str:
+        return build_responder_prompt(self.long_name, self.short_name, self.node_id, self.location,
+                                      their_long_name, their_short_name, self.help_text)
+
+    def _chat_for(self, node_num: int, their_long_name: str, their_short_name: str) -> _Chat:
+        if node_num in self.private_chats:
+            self.private_chats.move_to_end(node_num)
+            return self.private_chats[node_num]
+        logging.info(f"Creating new private chat with {their_short_name}")
+        config = types.GenerateContentConfig(
+            system_instruction=self.system_prompt(their_long_name, their_short_name),
             max_output_tokens=self.max_output_tokens,
         )
-
-    def _new_chat(self, system_instruction: str) -> Optional[_Chat]:
-        if not self.enabled:
-            return None
-        return _Chat(
-            lambda: self.gemini_client.chats.create(model=self.model, config=self._config(system_instruction)),
-            self.max_chat_turns,
-        )
-
-    def _create_channel_chats(self):
-        self.public_chat = self._new_chat(self.base_system_instruction + (
-            "You are tasked with monitoring a meshtastic mesh network and responding on a public channel. "
-            "Do NOT respond as if you are talking to me. ONLY provide the rephrased message. "
-            "Do not label responses with 'Public Channel' or similar tags."
-        ))
-        self.admin_chat = self._new_chat(self.base_system_instruction + (
-            "You are tasked with monitoring a meshtastic mesh network and are currently working directly "
-            "with administrators on a private admin channel. Be more technical and detailed in your responses "
-            "to administrators, as they need accurate information. "
-            "Do NOT respond as if you are talking to me. ONLY provide the rephrased message. "
-            "Do not label responses with 'Admin Channel' or similar tags."
-        ))
-
-    def get_or_create_private_chat(self, node_short_name: str) -> Optional[_Chat]:
-        """Get an existing private chat or create a new one for direct communications with a node"""
-        if node_short_name in self.private_chats:
-            self.private_chats.move_to_end(node_short_name)
-            return self.private_chats[node_short_name]
-        logging.info(f"Creating new private chat with {node_short_name}")
-        chat = self._new_chat(self.base_system_instruction + (
-            f"You are currently in a private encrypted conversation with {node_short_name}. "
-            "Answer their messages directly and helpfully. "
-            "While this is a conversation with a specific node, you may still be asked to forward messages. "
-            f"If [Forward Message] is included in the message you should treat it as a request to initiate a conversation with {node_short_name} not a reply. You may modify this message slightly to make it more suitable for the recipient. "
-            "You may be slightly more casual in your responses, but still maintain professionalism. "
-            "Do not label responses with 'Private Chat' or similar tags."
-        ))
-        if chat is None:
-            return None
-        self.private_chats[node_short_name] = chat
+        chat = _Chat(lambda: self.gemini_client.chats.create(model=self.model, config=config),
+                     self.max_chat_turns)
+        self.private_chats[node_num] = chat
         while len(self.private_chats) > self.max_private_chats:
             self.private_chats.popitem(last=False)  # Drop the least recently used conversation
         return chat
 
-    def summarize_pdf(self, path_to_pdf: str) -> str:
-        """Summarize a PDF document in one mesh message."""
-        if not self.enabled:
-            return "PDF summary unavailable (AI is off)."
-        try:
-            uploaded_file = self.gemini_client.files.upload(file=path_to_pdf)
-        except Exception as e:
-            logging.error(f"Error reading PDF file: {e}")
-            return "Error reading PDF file."
-        try:
-            response = self.gemini_client.models.generate_content(
-                model=self.model,
-                contents=[f"Summarize this PDF File in {self.max_message_length} characters or less", uploaded_file],
-            )
-            return (response.text or "").strip() or "No summary available."
-        except Exception as e:
-            logging.error(f"Error summarizing PDF: {e}")
-            return "Error summarizing PDF content."
-
-    def generate_response(self, message: str, channel_id: int, node_short_name: Optional[str] = None) -> Optional[str]:
+    def reply_to_dm(self, message: str, node_num: int, their_long_name: str, their_short_name: str) -> Optional[str]:
         """
-        Generate a reply with the chat for this channel or DM.
+        Reply to a direct message from one node.
 
-        Args:
-            message: The message to process
-            channel_id: The channel ID (0 for public, 1 for admin, etc.)
-            node_short_name: The short name of the node, for a DM conversation
-        Returns:
-            The reply text, or None when the AI is off or failed. Callers then
-            send their own text.
+        Returns the reply text, or None when the AI is off or failed; the
+        caller then sends a fixed reply.
         """
         if not self.enabled:
             return None
         try:
-            if node_short_name:
-                logging.info(f"Generating response for private chat with {node_short_name}")
-                response = self.get_or_create_private_chat(node_short_name).send_message(message)
-            elif channel_id == 1:  # admin_channel_number
-                logging.info("Generating response for admin channel")
-                response = self.admin_chat.send_message(message)
-            elif channel_id == 0:  # public_channel_number
-                logging.info("Generating response for public channel")
-                response = self.public_chat.send_message(message)
-            else:
-                response = self.gemini_client.models.generate_content(
-                    model=self.model,
-                    config=self._config(self.base_system_instruction + (
-                        " You are preparing a message for transmission on the mesh network."
-                    )),
-                    contents=f"Modify this message for transmission: {message}. Return only the modified message so that I can send it directly to the recipient.",
-                )
+            response = self._chat_for(node_num, their_long_name, their_short_name).send_message(message)
             response_text = (response.text or "").strip()
             if not response_text:
                 logging.error("No response generated by the AI model.")
