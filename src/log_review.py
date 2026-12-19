@@ -11,6 +11,9 @@ Environment variables:
     LOG_REVIEW_HOUR_UTC    Hour of the day (UTC) to send the review
                            (default: 13, which is 8 AM Eastern in winter).
     LOG_REVIEW_DIR         Where the daily review files go (default: /data).
+    LOG_REVIEW_GITHUB_TOKEN, LOG_REVIEW_GITHUB_REPO
+                           Also open a GitHub issue per kind of error (see
+                           GitHubIssueFiler).
 """
 
 import logging
@@ -47,11 +50,12 @@ class ErrorCollector(logging.Handler):
             message = record.getMessage()
         except Exception:
             message = str(record.msg)
-        key = f"{record.filename}:{record.lineno} {signature(message)}"
+        # Line numbers stay out of the key, so a redeploy doesn't make every error look new
+        key = f"{record.filename} {signature(message)}"
         with self._lock_counts:
             bucket = self.errors if record.levelno >= logging.ERROR else self.warnings
             bucket[key] += 1
-            self.examples.setdefault(key, message.strip()[:300])
+            self.examples.setdefault(key, f"{record.filename}:{record.lineno} {message.strip()[:300]}")
 
     def take(self):
         """Return (errors, warnings, examples, since) and start counting again."""
@@ -90,9 +94,10 @@ def format_summary(errors, warnings, bot_name):
 
 
 class DailyLogReview:
-    def __init__(self, collector, env=None, clock=lambda: datetime.now(timezone.utc)):
+    def __init__(self, collector, env=None, clock=lambda: datetime.now(timezone.utc), issue_filer=None):
         env = os.environ if env is None else env
         self.collector = collector
+        self.issue_filer = issue_filer if issue_filer is not None else GitHubIssueFiler(env)
         self.hour = int(env.get("LOG_REVIEW_HOUR_UTC", 13))
         self.directory = env.get("LOG_REVIEW_DIR", "/data")
         self.clock = clock
@@ -118,5 +123,85 @@ class DailyLogReview:
         except OSError as e:
             logging.error(f"Could not write log review to {path}: {e}")
         summary = format_summary(errors, warnings, bot_name)
+        opened, updated = self.issue_filer.file(errors, examples, bot_name, f"{now:%Y-%m-%d}")
+        if opened or updated:
+            summary = f"{summary[:150]} Issues: {opened} new, {updated} updated."
         send_summary(summary)
         return summary
+
+
+class GitHubIssueFiler:
+    """
+    Opens one GitHub issue per kind of error, so the daily review shows up as
+    tickets. An error that already has an open issue gets a comment with the
+    day's count instead of a new issue.
+
+    Environment variables:
+        LOG_REVIEW_GITHUB_TOKEN   Fine-grained token with Issues read/write on
+                                  the repository. Without it no issues are filed.
+        LOG_REVIEW_GITHUB_REPO    owner/name (default: murphy360/meshtastic_mesh_monitor)
+    """
+
+    LABEL = "log-review"
+    API = "https://api.github.com"
+
+    def __init__(self, env=None, opener=None):
+        env = os.environ if env is None else env
+        self.token = env.get("LOG_REVIEW_GITHUB_TOKEN", "").strip()
+        self.repo = env.get("LOG_REVIEW_GITHUB_REPO", "murphy360/meshtastic_mesh_monitor")
+        self._opener = opener  # For tests: function(method, url, body) -> parsed JSON
+
+    @property
+    def enabled(self):
+        return bool(self.token)
+
+    def _request(self, method, path, body=None):
+        url = f"{self.API}{path}"
+        if self._opener:
+            return self._opener(method, url, body)
+        import json
+        import urllib.request
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(url, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "meshtastic-mesh-monitor-log-review",
+        })
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read() or b"null")
+
+    @staticmethod
+    def title_for(key):
+        return f"[log] {key}"[:200]
+
+    def file(self, errors, examples, bot_name, day):
+        """File or update one issue per error kind. Returns (opened, updated)."""
+        if not self.enabled or not errors:
+            return 0, 0
+        opened = updated = 0
+        try:
+            existing = {}
+            page = 1
+            while True:
+                issues = self._request("GET", f"/repos/{self.repo}/issues?state=open&labels={self.LABEL}&per_page=100&page={page}") or []
+                for issue in issues:
+                    existing[issue["title"]] = issue["number"]
+                if len(issues) < 100:
+                    break
+                page += 1
+            for key, count in errors.most_common():
+                title = self.title_for(key)
+                line = f"{day}: {count}x on {bot_name}\n\nExample:\n```\n{examples.get(key, '')}\n```"
+                if title in existing:
+                    self._request("POST", f"/repos/{self.repo}/issues/{existing[title]}/comments", {"body": line})
+                    updated += 1
+                else:
+                    body = (f"The daily log review found this error.\n\n"
+                            f"File: `{key.split(' ', 1)[0]}`\n\n{line}\n\n"
+                            "New occurrences are added as comments. Close this issue once it is fixed.")
+                    self._request("POST", f"/repos/{self.repo}/issues", {"title": title, "body": body, "labels": [self.LABEL]})
+                    opened += 1
+        except Exception as e:
+            # A warning, not an error, so a GitHub outage doesn't file an issue about itself
+            logging.warning(f"Could not file log review issues on {self.repo}: {e}")
+        return opened, updated

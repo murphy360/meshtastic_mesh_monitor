@@ -38,7 +38,7 @@ def test_summary_fits_one_packet():
 def test_runs_once_a_day_at_the_set_hour(tmp_path):
     now = [datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc)]
     c = ErrorCollector()
-    review = DailyLogReview(c, env={"LOG_REVIEW_HOUR_UTC": "16", "LOG_REVIEW_DIR": str(tmp_path)}, clock=lambda: now[0])
+    review = DailyLogReview(c, env={"LOG_REVIEW_HOUR_UTC": "16", "LOG_REVIEW_DIR": str(tmp_path)}, clock=lambda: now[0], issue_filer=GitHubIssueFiler(env={}))
     sent = []
     assert review.run_if_due(sent.append, "BABL") is None
     c.handle(record(logging.ERROR, "Error checking for weather alerts: boom"))
@@ -53,3 +53,51 @@ def test_runs_once_a_day_at_the_set_hour(tmp_path):
     now[0] = datetime(2026, 12, 20, 16, 0, tzinfo=timezone.utc)
     assert review.run_if_due(sent.append, "BABL")
     assert len(sent) == 2
+
+
+from collections import Counter
+
+from log_review import GitHubIssueFiler
+
+
+class FakeGitHub:
+    def __init__(self, open_titles=()):
+        self.calls = []
+        self.issues = [{"title": t, "number": i + 1} for i, t in enumerate(open_titles)]
+
+    def __call__(self, method, url, body):
+        self.calls.append((method, url, body))
+        return self.issues if method == "GET" else {}
+
+
+def test_issue_filer_is_off_without_a_token():
+    fake = FakeGitHub()
+    filer = GitHubIssueFiler(env={}, opener=fake)
+    assert filer.file(Counter({"a": 1}), {}, "BABL", "2026-12-19") == (0, 0)
+    assert not fake.calls
+
+
+def test_issue_filer_opens_new_and_comments_on_existing():
+    known = "mesh-monitor.py:# Error sending message: timeout #"
+    fake = FakeGitHub(open_titles=[GitHubIssueFiler.title_for(known)])
+    filer = GitHubIssueFiler(env={"LOG_REVIEW_GITHUB_TOKEN": "t", "LOG_REVIEW_GITHUB_REPO": "o/r"}, opener=fake)
+    errors = Counter({known: 4, "weather.py:# Error checking alerts": 1})
+    assert filer.file(errors, {known: "Error sending message: timeout 3"}, "BABL", "2026-12-19") == (1, 1)
+    posts = [c for c in fake.calls if c[0] == "POST"]
+    assert posts[0][1].endswith("/repos/o/r/issues/1/comments") and "4x on BABL" in posts[0][2]["body"]
+    assert posts[1][1].endswith("/repos/o/r/issues") and posts[1][2]["labels"] == ["log-review"]
+    assert posts[1][2]["title"] == "[log] weather.py:# Error checking alerts"
+
+
+def test_github_failure_does_not_stop_the_review(tmp_path):
+    def broken(method, url, body):
+        raise OSError("no network")
+    now = datetime(2026, 12, 19, 13, 0, tzinfo=timezone.utc)
+    c = ErrorCollector()
+    filer = GitHubIssueFiler(env={"LOG_REVIEW_GITHUB_TOKEN": "t"}, opener=broken)
+    review = DailyLogReview(c, env={"LOG_REVIEW_DIR": str(tmp_path)}, clock=lambda: now, issue_filer=filer)
+    review.next_run = now
+    c.handle(record(logging.ERROR, "boom"))
+    sent = []
+    assert review.run_if_due(sent.append, "BABL")
+    assert sent and "1 errors" in sent[0]

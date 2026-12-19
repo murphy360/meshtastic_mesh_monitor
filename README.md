@@ -280,6 +280,11 @@ so a repeated problem is one line. Once a day it writes
 `/data/log_review_YYYY-MM-DD.txt` (each problem, how often, and an example)
 and sends a one-line summary to the admin channel.
 
+With `LOG_REVIEW_GITHUB_TOKEN` set (a fine-grained token with Issues read and
+write on this repository), each kind of error also becomes a GitHub issue
+labelled `log-review`. An error that already has an open issue gets a comment
+with the day's count; close the issue once it's fixed.
+
 ### Running behind MeshMonitor
 
 [MeshMonitor](https://github.com/Yeraze/meshmonitor) owns the connection to

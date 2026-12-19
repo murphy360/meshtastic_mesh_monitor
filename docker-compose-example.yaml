@@ -67,6 +67,7 @@ services:
       - BOT_ADMIN_NODES=!a1b2c3d4              # your own nodes, comma separated
       - BOT_DISABLED_COMMANDS=ping             # MeshMonitor's autoresponder answers it
       # - BOT_COOLDOWN_SECONDS=30
+      # - LOG_REVIEW_GITHUB_TOKEN=github_pat_...  # files daily errors as GitHub issues
     volumes:
       - ~/mesh-monitor/data:/data
       - ./config.json:/config.json:ro   # config_manager reads config.json one level above /app
