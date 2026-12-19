@@ -1813,9 +1813,6 @@ while True:
         # Send a routine sitrep every 24 hours at 00:00 UTC        
         sitrep.send_sitrep_if_new_day(interface)
 
-        # Used by meshtastic_mesh_visualizer to display nodes on a map
-        sitrep.write_mesh_data_to_file(interface, "/data/mesh_data.json")
-
         # Check rss feed
         rss_interface.check_feeds_if_needed(
             message_callback=send_llm_callback,
