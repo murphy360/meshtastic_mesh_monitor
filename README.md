@@ -113,9 +113,13 @@ restarts or the connection drops.
    meshtastic --host localhost --set lora.region US
    ```
 
+Example: the Waveshare SX1262 LoRa/GNSS HAT uses `lora-waveshare-sxxx.yaml`, plus
+`gps-ttyS0.yaml` for its GPS (enable the UART with `sudo raspi-config nonint do_serial_hw 0`
+and disable the serial console with `sudo raspi-config nonint do_serial_cons 1`).
+
 If meshtasticd is installed natively (`apt install meshtasticd`) instead of in Docker,
-remove the `meshtasticd` service from the compose file; MeshMonitor still finds it
-on `127.0.0.1:4403`.
+copy the presets into `/etc/meshtasticd/config.d/` and remove the `meshtasticd` service
+from the compose file; MeshMonitor still finds it on `127.0.0.1:4403`.
 
 ### RSS Feeds and Web Scrapers
 
