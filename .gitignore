@@ -2,3 +2,5 @@
 *.pyc
 *.db
 meshtastic-venv/
+.pytest_cache/
+__pycache__/
