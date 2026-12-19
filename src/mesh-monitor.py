@@ -4,7 +4,6 @@ import time
 import geopy
 from geopy import distance
 import meshtastic
-import meshtastic.tcp_interface
 from meshtastic.protobuf import mesh_pb2, config_pb2, telemetry_pb2
 from meshtastic import BROADCAST_NUM
 from sqlitehelper import SQLiteHelper
@@ -17,6 +16,7 @@ from gemini_interface import GeminiInterface
 from weather_gov_interface import WeatherGovInterface
 from rss_interface import RSSInterface
 from web_scraper_interface import WebScraperInterface
+from radio_connection import RadioConnectionConfig, connect_with_retry
 
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
@@ -25,8 +25,9 @@ logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s'
 localNode = ""
 sitrep = ""
 location = ""
-TCP_SERVER = os.getenv('TCP_SERVER', 'meshtastic.local')  # Default to meshtastic.local if not set
-connect_timeout = 60 # seconds
+radio_config = RadioConnectionConfig()  # meshtasticd TCP API by default, see radio_connection.py
+main_loop_interval = 60  # seconds between main loop iterations
+connection_lost = False  # Set by onDisconnect so the main loop reconnects
 short_name = 'Monitor'  # Overwritten in onConnection
 long_name = 'Mesh Monitor'  # Overwritten in onConnection
 db_helper = SQLiteHelper("/data/mesh_monitor.db")  # Instantiate the SQLiteHelper class
@@ -45,7 +46,6 @@ last_forecast_sent_time = datetime.now(timezone.utc) - timedelta(
     microseconds=datetime.now(timezone.utc).microsecond
 )  # Initialize last forecast sent time to delay the first forecast
 trace_interval = timedelta(hours=6)  # Minimum interval between traces
-serial_port = '/dev/ttyUSB0'
 # Log File is a dated file on startup
 log_filename = f"/data/mesh_monitor_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log"
 last_trace_sent_time = datetime.now(timezone.utc) - timedelta(seconds=30)  # Initialize last trace sent time to allow immediate tracing
@@ -79,7 +79,8 @@ def onConnection(interface, topic=pub.AUTO_TOPIC):
 
     """
     logging.info("Connection established")
-    global localNode, location, short_name, long_name, sitrep, initial_connect
+    global localNode, location, short_name, long_name, sitrep, initial_connect, connection_lost
+    connection_lost = False
     localNode = interface.getNode('^local')
     node_info = interface.getMyNodeInfo()
     short_name = lookup_short_name(interface, localNode.nodeNum)
@@ -94,7 +95,7 @@ def onConnection(interface, topic=pub.AUTO_TOPIC):
                     User ID: {node_info['user']['id']}\n \
                     User Long Name: {node_info['user']['longName']}\n \
                     User Short Name: {node_info['user']['shortName']}\n \
-                    Public Key: {node_info['user']['publicKey']}\n \
+                    Public Key: {node_info['user'].get('publicKey', 'none')}\n \
                 **************************************************************\n \
                 **************************************************************\n\n ")
 
@@ -114,26 +115,19 @@ def onDisconnect(interface):
     """
     Handle the event when the connection to the Meshtastic device is lost.
 
+    This runs on the interface's reader thread, so it only flags the loss.
+    The main loop closes the interface and reconnects.
+
     Args:
         interface: The interface object representing the connection.
     """
-    
-    logging.info(f"\n\n \
+    global connection_lost
+    connection_lost = True
+    logging.warning(f"\n\n \
             **************************************************************\n \
-            **************************************************************\n\n \
-                Disconnected from {serial_port}\n\n \
-            **************************************************************\n \
+                Disconnected from {radio_config.describe()}\n \
             **************************************************************\n\n ")
-    try:
-        if interface is not None:
-            # Close the interface gracefully
-            logging.info("Closing interface...")
-            interface.close()
-        interface = None
-    except Exception as e:
-        logging.error(f"Error closing interface: {e}")
-    interface = None
-    
+
 
 def onNodeUpdate(node, interface):
     logging.info(f"[FUNCTION] onNodeUpdate")
@@ -1651,7 +1645,8 @@ def send_node_info(interface):
     user.short_name = me['shortName']
     user.hw_model = mesh_pb2.HardwareModel.Value(me['hwModel'])
     logging.info(f"User ID: {user.id}")
-    user.public_key = base64.b64decode(me['publicKey'])
+    if 'publicKey' in me:
+        user.public_key = base64.b64decode(me['publicKey'])
     if user.role:
         logging.info(f"User role: {user.role}")
         user.role = config_pb2.Config.DeviceConfig.Role.Value(me['role'])
@@ -1884,17 +1879,29 @@ pub.subscribe(onLog, "meshtastic.log")
 interface = None
 heartbeat_counter = 0
 
-while True:
+def close_interface(iface):
+    """Close an interface, ignoring errors from a connection that is already gone."""
+    if iface is None:
+        return
     try:
-        if interface is None:
-
-            logging.info(f"Connecting to Meshtastic device with hostname {TCP_SERVER}")
-            interface = meshtastic.tcp_interface.TCPInterface(hostname=TCP_SERVER)
+        logging.info("Closing interface...")
+        iface.close()
     except Exception as e:
-        logging.error(f"Error connecting to Meshtastic device: {e}")
+        logging.error(f"Error closing interface: {e}")
+
+
+logging.info(f"Radio connection: {radio_config.describe()}")
+
+while True:
+    if connection_lost and interface is not None:
+        logging.warning("Connection to the radio was lost, reconnecting")
+        close_interface(interface)
         interface = None
-        time.sleep(10)
-        continue
+
+    if interface is None:
+        connection_lost = False
+        heartbeat_counter = 0
+        interface = connect_with_retry(radio_config)
 
     try:
         
@@ -1908,7 +1915,7 @@ while True:
         if heartbeat_counter >= 5:
             logging.warning(f"WARNING: No packets received in {heartbeat_counter} iterations")
             send_llm_message(interface, f"WARNING: No packets received by {node_info['user']['shortName']} in {heartbeat_counter} iterations. Radio may be non-responsive. Closing interface and reconnecting.", admin_channel_number, "^all")
-            interface.close()
+            close_interface(interface)
             interface = None
             heartbeat_counter = 0  # Reset after sending the warning
             continue  # Skip the rest of the loop and try to reconnect
@@ -1945,11 +1952,11 @@ while True:
         **************************************************************\n    \
         **************************************************************\n\n  \
             Main Loop - Node Info:\n      \
-            Interface Serial Port: {serial_port}\n      \
+            Radio Connection: {radio_config.describe()}\n      \
             Interface Node Number: {node_info['num']}\n      \
             Interface Node Short Name: {node_info['user']['shortName']}\n      \
-            Public Key: {node_info['user']['publicKey']}\n \
-            Connection Timeout: {connect_timeout}\n      \
+            Public Key: {node_info['user'].get('publicKey', 'none')}\n \
+            Main Loop Interval: {main_loop_interval}s\n      \
             Heartbeat Counter: {heartbeat_counter}\n      \
             Last Weather Forecast Sent: {last_forecast_sent_time}\n      \
         **************************************************************\n    \
@@ -1958,15 +1965,15 @@ while True:
     except Exception as e:
         logging.error(f"Error in main loop: {e} - Trying to clean up and reconnect")
         
-        if interface is not None:
-            try:
-                logging.info("Closing interface due to error")
-                interface.close()
-            except Exception as e:
-                logging.error(f"Error closing interface: {e}")
-            interface = None
-        continue        
-            
-    time.sleep(connect_timeout)
+        close_interface(interface)
+        interface = None
+        time.sleep(5)
+        continue
+
+    # Sleep in short steps so a lost connection is noticed quickly
+    for _ in range(main_loop_interval):
+        if connection_lost:
+            break
+        time.sleep(1)
 interface.close()
 logging.info("Exiting Main Loop")

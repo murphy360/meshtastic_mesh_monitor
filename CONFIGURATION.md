@@ -156,7 +156,7 @@ If no configuration file is found, the system will use default feeds:
 When running in Docker, mount the configuration file as a volume:
 
 ```bash
-docker run -v /path/to/config.json:/app/config.json mesh-monitor
+docker run -v /path/to/config.json:/config.json mesh-monitor
 ```
 
 ## Troubleshooting

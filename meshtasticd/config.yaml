@@ -1,0 +1,26 @@
+# meshtasticd base config for the Mesh Monitor stack (mounted at /etc/meshtasticd/config.yaml).
+#
+# The LoRa HAT itself is described by a preset file in ./config.d/. The image ships
+# presets for the common HATs in /etc/meshtasticd/available.d. To list them and copy one:
+#
+#   docker run --rm meshtastic/meshtasticd:beta-debian ls /etc/meshtasticd/available.d
+#   docker run --rm meshtastic/meshtasticd:beta-debian \
+#       cat /etc/meshtasticd/available.d/<your-hat>.yaml > meshtasticd/config.d/lora.yaml
+#
+# With no preset, "Module: auto" below tries to detect the radio.
+
+Lora:
+  Module: auto
+
+Logging:
+  LogLevel: info   # debug, info, warn, error
+
+Webserver:
+  Port: 9443                               # Meshtastic web client at https://<pi>:9443
+  RootPath: /usr/share/meshtasticd/web
+
+General:
+  MaxNodes: 200
+  MaxMessageQueue: 100
+  ConfigDirectory: /etc/meshtasticd/config.d/
+  AvailableDirectory: /etc/meshtasticd/available.d/

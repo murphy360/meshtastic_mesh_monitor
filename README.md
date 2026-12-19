@@ -45,7 +45,7 @@ sudo systemctl enable docker
    # Or manually:
    docker build -t meshtastic_mesh_monitor .
    docker run -d --name meshtastic_mesh_monitor \
-     -v $(pwd)/config.json:/app/config.json \
+     -v $(pwd)/config.json:/config.json \
      -v $(pwd)/data:/data \
      meshtastic_mesh_monitor
    ```
@@ -56,14 +56,61 @@ The monitor uses automatic configuration loading - simply create a `config.json`
 
 ### Connection Configuration
 
-Configure how to connect to your Meshtastic device:
+The monitor talks to the radio through **meshtasticd**, the Linux-native Meshtastic
+daemon, using its TCP API. meshtasticd owns the LoRa HAT; the monitor is one more
+client, like the phone app.
 
 ```bash
 # Environment Variables
-export CONNECTION_TYPE="tcp"          # or "serial"
-export TCP_SERVER="meshtastic.local"  # IP/hostname for TCP
-export SERIAL_PORT="/dev/ttyUSB0"     # Serial port path
+export CONNECTION_TYPE="tcp"          # tcp (default) or serial
+export MESHTASTIC_HOST="localhost"    # meshtasticd host (TCP_SERVER still works as a fallback)
+export MESHTASTIC_PORT="4403"         # meshtasticd TCP API port
+export SERIAL_PORT="/dev/ttyUSB0"     # only for CONNECTION_TYPE=serial (USB radio)
 ```
+
+meshtasticd serves one TCP API client at a time. If you also want the web client,
+the phone app over Wi-Fi or a dashboard connected at the same time, put a proxy that
+fans out the connection in front of it (for example MeshMonitor's virtual node) and
+point `MESHTASTIC_HOST` / `MESHTASTIC_PORT` at the proxy.
+
+The monitor reconnects on its own, with backoff, if meshtasticd restarts or the
+connection drops.
+
+### Raspberry Pi + LoRa HAT
+
+1. **Enable SPI** (and I2C if your HAT has a display or sensors), then reboot:
+   ```bash
+   sudo raspi-config nonint set_config_var dtparam=spi on /boot/firmware/config.txt
+   sudo raspi-config nonint set_config_var dtparam=i2c_arm on /boot/firmware/config.txt
+   echo "dtoverlay=spi0-0cs" | sudo tee -a /boot/firmware/config.txt
+   sudo reboot
+   ```
+2. **Pick the preset for your HAT.** The meshtasticd image ships one per supported HAT,
+   for example `lora-waveshare-sxxx.yaml` (Waveshare SX126x), `lora-MeshAdv-900M30S.yaml`,
+   `lora-MeshAdv-Mini-900M22S.yaml`, `lora-hat-rak-6421-pi-hat.yaml` (RAK WisMesh Pi HAT),
+   `lora-Adafruit-RFM9x.yaml` and the Nebra/Zebra HATs:
+   ```bash
+   docker run --rm meshtastic/meshtasticd:beta-debian ls /etc/meshtasticd/available.d
+   docker run --rm meshtastic/meshtasticd:beta-debian \
+       cat /etc/meshtasticd/available.d/<your-hat>.yaml > meshtasticd/config.d/lora.yaml
+   ```
+3. **Start both services**:
+   ```bash
+   cp docker-compose-example.yaml docker-compose.yaml   # set GEMINI_API_KEY
+   docker build -t meshtastic_mesh_monitor .
+   docker compose up -d
+   ```
+4. **Set the region** once (a new meshtasticd node has none and will not transmit),
+   from the Pi with the Meshtastic CLI or the web client at `https://<pi>:9443`:
+   ```bash
+   meshtastic --host localhost --set lora.region US
+   ```
+   Stop the monitor first (`docker compose stop mesh-monitor`) since meshtasticd takes
+   one TCP client at a time.
+
+If meshtasticd is installed natively (`apt install meshtasticd`) instead of in Docker,
+remove the `meshtasticd` service from the compose file; the monitor still connects
+to `localhost:4403`.
 
 ### RSS Feeds and Web Scrapers
 
@@ -137,8 +184,9 @@ export RSS_FEED_TECH="https://techsite.com/feed.xml"
 ```bash
 # Connection settings
 CONNECTION_TYPE=tcp
-TCP_SERVER=meshtastic.local
-SERIAL_PORT=/dev/ttyUSB0
+MESHTASTIC_HOST=localhost
+MESHTASTIC_PORT=4403
+SERIAL_PORT=/dev/ttyUSB0   # only for CONNECTION_TYPE=serial
 
 # AI Integration (optional)
 GEMINI_API_KEY=your_api_key_here
@@ -151,10 +199,10 @@ RSS_FEED_NEWS=https://example.com/rss.xml
 
 ```bash
 docker run -d \
-  -v $(pwd)/config.json:/app/config.json \
+  -v $(pwd)/config.json:/config.json \
   -v $(pwd)/data:/data \
-  -e CONNECTION_TYPE=tcp \
-  -e TCP_SERVER=your.meshtastic.device \
+  --network host \
+  -e MESHTASTIC_HOST=localhost \
   --name mesh_monitor \
   meshtastic_mesh_monitor
 ```
@@ -256,9 +304,11 @@ python example_config_usage.py
    - Ensure feed URLs are accessible
 
 3. **Connection issues**
-   - Verify `CONNECTION_TYPE` environment variable
-   - Check TCP server address or serial port path
-   - Ensure Meshtastic device is accessible
+   - `Nothing listening on localhost:4403`: meshtasticd is not running or failed to start;
+     check `docker logs meshtasticd` (a wrong HAT preset or SPI not enabled are the usual causes)
+   - Connects, then drops right away: another client (CLI, web client, dashboard) is
+     already using meshtasticd's single TCP API slot
+   - Verify `MESHTASTIC_HOST` / `MESHTASTIC_PORT`, or `SERIAL_PORT` for a USB radio
 
 4. **AI responses not working**
    - Verify `GEMINI_API_KEY` is set correctly

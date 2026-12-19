@@ -282,7 +282,11 @@ class SITREP:
             str: The formatted uptime string.
         """
         logging.info(f"Getting Node Uptime for {node['user']['shortName']}")
-        uptime_seconds_total = int(node["deviceMetrics"]["uptimeSeconds"])
+        uptime_seconds = node.get("deviceMetrics", {}).get("uptimeSeconds")
+        if uptime_seconds is None:
+            # A freshly started meshtasticd has not reported device metrics yet
+            return "Unknown"
+        uptime_seconds_total = int(uptime_seconds)
         uptime_days = uptime_seconds_total // 86400
         uptime_hours = (uptime_seconds_total % 86400) // 3600
         uptime_minutes = (uptime_seconds_total % 3600) // 60
