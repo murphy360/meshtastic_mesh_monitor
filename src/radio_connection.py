@@ -1,18 +1,22 @@
 """
 Connection to the Meshtastic radio.
 
-The monitor talks to the radio through meshtasticd, the Linux-native Meshtastic
-daemon, over its TCP API (port 4403 by default). meshtasticd owns the LoRa HAT
-on the Pi's SPI bus; the monitor is just another client of it, like the phone
-app or the web client.
+The radio is a LoRa HAT driven by meshtasticd, the Linux-native Meshtastic
+daemon. meshtasticd serves one TCP API client at a time, and that client is
+MeshMonitor (the map/dashboard). The monitor connects to MeshMonitor's Virtual
+Node server (port 4404 by default), which speaks the same TCP API and lets many
+clients share the one radio connection.
+
+To skip MeshMonitor and talk to meshtasticd directly, set MESHTASTIC_PORT=4403.
 
 A USB/serial radio is still supported for testing, with CONNECTION_TYPE=serial.
 
 Environment variables:
     CONNECTION_TYPE   tcp (default) or serial
-    MESHTASTIC_HOST   meshtasticd host name or IP (default: localhost).
+    MESHTASTIC_HOST   Virtual Node / meshtasticd host name or IP (default: localhost).
                       TCP_SERVER is still read as a fallback for old setups.
-    MESHTASTIC_PORT   meshtasticd TCP API port (default: 4403)
+    MESHTASTIC_PORT   TCP API port (default: 4404, MeshMonitor's Virtual Node;
+                      4403 is meshtasticd itself)
     SERIAL_PORT       serial device for CONNECTION_TYPE=serial (default: /dev/ttyUSB0)
 """
 
@@ -21,7 +25,7 @@ import os
 import socket
 import time
 
-DEFAULT_TCP_PORT = 4403
+DEFAULT_TCP_PORT = 4404  # MeshMonitor Virtual Node
 
 
 class RadioConnectionConfig:
@@ -37,7 +41,7 @@ class RadioConnectionConfig:
     def describe(self):
         if self.connection_type == "serial":
             return f"serial {self.serial_port}"
-        return f"meshtasticd at {self.host}:{self.port}"
+        return f"TCP API at {self.host}:{self.port}"
 
 
 def tcp_port_open(host, port, timeout=3.0):
@@ -59,7 +63,7 @@ def open_interface(config):
     # Check the port first: TCPInterface otherwise blocks for a long time when
     # meshtasticd is still starting or the HAT failed to initialise.
     if not tcp_port_open(config.host, config.port):
-        raise ConnectionError(f"Nothing listening on {config.host}:{config.port} (is meshtasticd running?)")
+        raise ConnectionError(f"Nothing listening on {config.host}:{config.port} (is MeshMonitor's Virtual Node, or meshtasticd, running?)")
     return meshtastic.tcp_interface.TCPInterface(hostname=config.host, portNumber=config.port)
 
 

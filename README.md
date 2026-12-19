@@ -56,25 +56,30 @@ The monitor uses automatic configuration loading - simply create a `config.json`
 
 ### Connection Configuration
 
-The monitor talks to the radio through **meshtasticd**, the Linux-native Meshtastic
-daemon, using its TCP API. meshtasticd owns the LoRa HAT; the monitor is one more
-client, like the phone app.
+The radio is a LoRa HAT driven by **meshtasticd**, the Linux-native Meshtastic daemon.
+meshtasticd serves one TCP API client at a time, so **MeshMonitor** (map, dashboard,
+packet log) holds that connection and re-serves the same API on its **Virtual Node**
+port. The monitor connects to the Virtual Node, as do phone apps:
+
+```
+LoRa HAT -> meshtasticd :4403 -> MeshMonitor :3001 (web UI)
+                                     Virtual Node :4404 <- mesh-monitor, phone apps
+```
 
 ```bash
 # Environment Variables
 export CONNECTION_TYPE="tcp"          # tcp (default) or serial
-export MESHTASTIC_HOST="localhost"    # meshtasticd host (TCP_SERVER still works as a fallback)
-export MESHTASTIC_PORT="4403"         # meshtasticd TCP API port
+export MESHTASTIC_HOST="localhost"    # Virtual Node host (TCP_SERVER still works as a fallback)
+export MESHTASTIC_PORT="4404"         # 4404 = MeshMonitor Virtual Node, 4403 = meshtasticd directly
 export SERIAL_PORT="/dev/ttyUSB0"     # only for CONNECTION_TYPE=serial (USB radio)
 ```
 
-meshtasticd serves one TCP API client at a time. If you also want the web client,
-the phone app over Wi-Fi or a dashboard connected at the same time, put a proxy that
-fans out the connection in front of it (for example MeshMonitor's virtual node) and
-point `MESHTASTIC_HOST` / `MESHTASTIC_PORT` at the proxy.
+The Virtual Node drops admin packets from its clients unless **Allow admin commands**
+is turned on for the source, so the monitor can't change radio settings through it.
+Set radio settings in MeshMonitor, or with the Meshtastic CLI against port 4403.
 
-The monitor reconnects on its own, with backoff, if meshtasticd restarts or the
-connection drops.
+The monitor reconnects on its own, with backoff, if MeshMonitor or meshtasticd
+restarts or the connection drops.
 
 ### Raspberry Pi + LoRa HAT
 
@@ -94,23 +99,23 @@ connection drops.
    docker run --rm meshtastic/meshtasticd:beta-debian \
        cat /etc/meshtasticd/available.d/<your-hat>.yaml > meshtasticd/config.d/lora.yaml
    ```
-3. **Start both services**:
+3. **Start the stack** (meshtasticd, MeshMonitor and the monitor):
    ```bash
-   cp docker-compose-example.yaml docker-compose.yaml   # set GEMINI_API_KEY
+   cp docker-compose-example.yaml docker-compose.yaml   # set GEMINI_API_KEY and MeshMonitor's secrets
    docker build -t meshtastic_mesh_monitor .
    docker compose up -d
    ```
 4. **Set the region** once (a new meshtasticd node has none and will not transmit),
-   from the Pi with the Meshtastic CLI or the web client at `https://<pi>:9443`:
+   in MeshMonitor's device settings at `http://<pi>:3001`, or with the Meshtastic CLI
+   after stopping MeshMonitor (`docker compose stop meshmonitor`), since meshtasticd
+   takes one TCP client at a time:
    ```bash
    meshtastic --host localhost --set lora.region US
    ```
-   Stop the monitor first (`docker compose stop mesh-monitor`) since meshtasticd takes
-   one TCP client at a time.
 
 If meshtasticd is installed natively (`apt install meshtasticd`) instead of in Docker,
-remove the `meshtasticd` service from the compose file; the monitor still connects
-to `localhost:4403`.
+remove the `meshtasticd` service from the compose file; MeshMonitor still finds it
+on `127.0.0.1:4403`.
 
 ### RSS Feeds and Web Scrapers
 
@@ -185,7 +190,7 @@ export RSS_FEED_TECH="https://techsite.com/feed.xml"
 # Connection settings
 CONNECTION_TYPE=tcp
 MESHTASTIC_HOST=localhost
-MESHTASTIC_PORT=4403
+MESHTASTIC_PORT=4404   # MeshMonitor Virtual Node
 SERIAL_PORT=/dev/ttyUSB0   # only for CONNECTION_TYPE=serial
 
 # AI Integration (optional)
@@ -304,10 +309,12 @@ python example_config_usage.py
    - Ensure feed URLs are accessible
 
 3. **Connection issues**
-   - `Nothing listening on localhost:4403`: meshtasticd is not running or failed to start;
-     check `docker logs meshtasticd` (a wrong HAT preset or SPI not enabled are the usual causes)
-   - Connects, then drops right away: another client (CLI, web client, dashboard) is
-     already using meshtasticd's single TCP API slot
+   - `Nothing listening on localhost:4404`: MeshMonitor is not running, or its Virtual Node
+     is off (Dashboard -> Edit Source -> Virtual Node)
+   - MeshMonitor can't reach the radio: check `docker logs meshtasticd` (a wrong HAT preset
+     or SPI not enabled are the usual causes)
+   - Something else (CLI, web client) connected straight to 4403 takes meshtasticd's single
+     TCP API slot away from MeshMonitor
    - Verify `MESHTASTIC_HOST` / `MESHTASTIC_PORT`, or `SERIAL_PORT` for a USB radio
 
 4. **AI responses not working**
