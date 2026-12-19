@@ -4,7 +4,7 @@ This document summarizes the key improvements made to the Meshtastic Mesh Monito
 
 ## Key Accomplishments
 
-✅ **Connection Configuration**: TCP/serial selection via environment variables  
+✅ **Connection Configuration**: MeshMonitor Virtual Node in front of meshtasticd by default (MESHTASTIC_HOST/PORT), serial fallback  
 ✅ **Message Reactions**: Thumbs up emoji (👍) on bot replies  
 ✅ **Automatic Configuration**: RSS and Web Scraper interfaces self-initialize  
 ✅ **File-Based Config**: All feeds and scrapers in `config.json`  

@@ -1,13 +1,68 @@
+# Mesh Monitor stack on a Raspberry Pi with a LoRa HAT.
+#
+#   LoRa HAT --SPI--> meshtasticd :4403 --> MeshMonitor (map/dashboard :3001)
+#                                               |
+#                                               +-- Virtual Node :4404 <-- mesh-monitor (bot)
+#                                                                      <-- phone apps, other clients
+#
+# meshtasticd is the Linux-native Meshtastic firmware and serves one TCP API
+# client at a time. MeshMonitor holds that one connection and re-serves the same
+# API on its Virtual Node port, so the monitor and phone apps can share the radio.
+# See README.md, "Raspberry Pi + LoRa HAT".
+#
+# All three use host networking: meshtasticd needs it to keep its node ID (derived
+# from the Pi's MAC address), and the others then reach it on localhost.
+
 services:
+  meshtasticd:
+    image: meshtastic/meshtasticd:beta-debian
+    container_name: meshtasticd
+    restart: unless-stopped
+    network_mode: host          # TCP API on :4403, web client on :9443
+    devices:
+      - /dev/spidev0.0
+      - /dev/gpiochip0
+      # - /dev/i2c-1            # if the HAT has a display or sensors
+    volumes:
+      - ./meshtasticd/config.yaml:/etc/meshtasticd/config.yaml:ro
+      - ./meshtasticd/config.d:/etc/meshtasticd/config.d:ro
+      - ~/mesh-monitor/meshtasticd:/var/lib/meshtasticd   # node DB, keys and radio settings
+
+  meshmonitor:
+    image: ghcr.io/yeraze/meshmonitor:latest
+    container_name: meshmonitor
+    restart: unless-stopped
+    network_mode: host          # web UI on :3001, Virtual Node on :4404
+    depends_on:
+      - meshtasticd
+    volumes:
+      - ~/mesh-monitor/meshmonitor:/data
+    environment:
+      - NODE_ENV=production
+      - TZ=America/New_York
+      - ALLOWED_ORIGINS=http://<pi-ip>:3001   # the address you open the UI at
+      - SESSION_SECRET=change-me              # e.g. openssl rand -hex 32
+      - COOKIE_SECURE=false                   # plain HTTP on the LAN
+      - ADMIN_PASSWORD=change-me              # first admin's password
+      # First boot only: creates the Default source pointing at meshtasticd with
+      # the Virtual Node on. Later changes go through Dashboard -> Edit Source.
+      - MESHTASTIC_NODE_IP=127.0.0.1
+      - MESHTASTIC_NODE_PORT=4403
+      - ENABLE_VIRTUAL_NODE=true
+      - VIRTUAL_NODE_PORT=4404
+
   mesh-monitor:
     image: meshtastic_mesh_monitor
     container_name: meshtastic_mesh_monitor
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - meshmonitor
     environment:
-      - RADIO_IP=192.168.68.73
+      - CONNECTION_TYPE=tcp
+      - MESHTASTIC_HOST=localhost
+      - MESHTASTIC_PORT=4404      # MeshMonitor Virtual Node (4403 = meshtasticd directly)
       - GEMINI_API_KEY=your_gemini_api_key
-    ports:
-      - 8080:8080
     volumes:
       - ~/mesh-monitor/data:/data
-    devices:
-      - /dev/ttyACM1:/dev/ttyUSB0
+      - ./config.json:/config.json:ro   # config_manager reads config.json one level above /app
