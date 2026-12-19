@@ -19,9 +19,13 @@ from web_scraper_interface import WebScraperInterface
 from radio_connection import RadioConnectionConfig, connect_with_retry
 import bot_commands
 from message_utils import chunk_message
+import log_review
 
 # Configure logging
-logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
+logging.basicConfig(format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
+error_collector = log_review.ErrorCollector()  # Counts warnings and errors for the daily log review
+logging.getLogger().addHandler(error_collector)
+daily_log_review = log_review.DailyLogReview(error_collector)
 
 # Global variables
 localNode = ""
@@ -52,7 +56,7 @@ trace_interval = timedelta(hours=6)  # Minimum interval between traces
 log_filename = f"/data/mesh_monitor_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log"
 last_trace_sent_time = datetime.now(timezone.utc) - timedelta(seconds=30)  # Initialize last trace sent time to allow immediate tracing
 
-# Initialize Gemini interface (AI replies are off when GEMINI_API_KEY is not set)
+# Gemini answers DMs that aren't commands (off when GEMINI_API_KEY is not set)
 gemini_interface = GeminiInterface()
 
 # Bot commands, admin list and per-node cooldown, see bot_commands.py
@@ -93,7 +97,7 @@ def onConnection(interface, topic=pub.AUTO_TOPIC):
     short_name = lookup_short_name(interface, localNode.nodeNum)
     long_name = lookup_long_name(interface, localNode.nodeNum)
     location = find_location_by_node_num(interface, localNode.nodeNum)
-    gemini_interface.update_location(location)
+    refresh_identity(interface, location)
     logging.info(f"\n\n \
                 **************************************************************\n \
                 **************************************************************\n\n \
@@ -114,9 +118,9 @@ def onConnection(interface, topic=pub.AUTO_TOPIC):
 
     if initial_connect:
         initial_connect = False
-        send_llm_message(interface, f"CQ CQ CQ de {short_name} in {location}", admin_channel_number, "^all")
+        send_message(interface, f"CQ CQ CQ de {short_name}, {long_name}, {location}", admin_channel_number, "^all")
     else:
-        send_llm_message(interface, f"Reconnected to the Mesh", admin_channel_number, "^all")
+        send_message(interface, f"{short_name} back on the mesh", admin_channel_number, "^all")
 
 def onDisconnect(interface):
     """
@@ -344,9 +348,9 @@ def onReceivePosition(packet, interface):
             db_helper.set_aircraft(node, True)
             log_message += " - Aircraft Detected"
             admin_message += " - Aircraft Detected"
-            user_message = f"{node_short_name} I am tracking you as an aircraft at {altitude}m altitude in {location} at {ground_speed}. Please Confirm."
-            send_llm_message(interface, user_message, public_channel_number, node['num'])
-            send_llm_message(interface, admin_message, admin_channel_number, "^all")
+            user_message = f"{node_short_name}: tracking you as an aircraft at {altitude} m over {location}, {ground_speed}. Reply if that's wrong."
+            send_message(interface, user_message, public_channel_number, node['num'])
+            send_message(interface, admin_message, admin_channel_number, "^all")
     elif not is_fast_moving and not is_high_altitude:
         # If the node is not fast moving and not high altitude, check if it's marked as aircraft
         if db_helper.is_aircraft(node):
@@ -355,9 +359,9 @@ def onReceivePosition(packet, interface):
             db_helper.set_aircraft(node, False)
             log_message += " - Aircraft Unmarked"
             admin_message += " - Aircraft Unmarked"
-            user_message = f"{node_short_name} Your speed and altitude indicates that you are not an aircraft. I am no longer tracking you as an aircraft. Please confirm."
-            send_llm_message(interface, user_message, public_channel_number, node['num'])
-            send_llm_message(interface, admin_message, admin_channel_number, "^all")
+            user_message = f"{node_short_name}: your speed and altitude say you've landed, so I've stopped tracking you as an aircraft."
+            send_message(interface, user_message, public_channel_number, node['num'])
+            send_message(interface, admin_message, admin_channel_number, "^all")
 
     logging.info(log_message)
     
@@ -473,8 +477,8 @@ def onReceiveTraceRoute(packet, interface):
             # Tell admin what the traceroute is
             admin_message = f"Traceroute received from {node_short_name}"
             send_message(interface, admin_message, admin_channel_number, "^all")
-            reply_message = f"Hello {node_short_name}, I saw that trace! I'm keeping my eye on you."
-            send_llm_message(interface, reply_message, public_channel_number, from_node_num)
+            reply_message = f"Hi {node_short_name}, {short_name} here. Got your traceroute."
+            send_message(interface, reply_message, public_channel_number, from_node_num)
             db_helper.set_node_of_interest(node, True)
 
     if 'snrTowards' in trace: # snrTowards should always be present regardless of direction
@@ -606,12 +610,12 @@ def onReceiveWaypoint(packet, interface):
 
     if expire == 1:
         logging.info(f"Waypoint {name} is expired")
-        send_llm_message(interface, f"Waypoint {name} is expired", admin_channel_number, "^all")
+        send_message(interface, f"Waypoint {name} is expired", admin_channel_number, "^all")
     else:
         # expire is in epoch time, so convert to datetime
         expire_time = datetime.fromtimestamp(expire, tz=timezone.utc)
         logging.info(f"Waypoint {name} expires at {expire_time}")
-        send_llm_message(interface, f"Waypoint {name}, {description} expires at {expire_time}", admin_channel_number, "^all")
+        send_message(interface, f"Waypoint {name}, {description} expires at {expire_time}", admin_channel_number, "^all")
 
 def onReceiveNodeInfo(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveNodeInfo")
@@ -740,21 +744,21 @@ def onReceive(packet, interface):
         if new_node:
             send_node_info(interface)
             log_message += f" - New Node Detected"
-            private_message = f"Welcome to the Mesh {node_short_name}! I'm an auto-responder. Send 'help' for commands, or DM me to chat."
-            send_llm_message(interface, private_message, public_channel_number, from_node_num)
+            private_message = f"Welcome to the mesh, {node_short_name}! I'm {long_name} ({short_name}), the automated station here. Send 'help' for commands or DM me to chat."
+            send_message(interface, private_message, public_channel_number, from_node_num)
             admin_message = f"New Node Detected: {node_short_name} - {node_long_name} ({from_node_num})"
-            send_llm_message(interface, admin_message, admin_channel_number, "^all")
+            send_message(interface, admin_message, admin_channel_number, "^all")
             notify_admin = True 
         else:
             name_change_list = db_helper.is_name_change(node)
             if name_change_list[0] == True:
                 log_message += f" - Node Name Changed from {name_change_list[1]} to {node_short_name} and {name_change_list[2]} to {node_long_name}"
                 
-                private_message = f"[Forward Message. You are initiating this conversation. It is not a response.] Name Change Detected: {name_change_list[1]} / {name_change_list[2]} to {node_short_name} / {node_long_name}."
-                send_llm_message(interface, private_message, public_channel_number, from_node_num)
+                private_message = f"{node_short_name}: noticed your new name, {node_long_name}. Thanks for keeping me posted!"
+                send_message(interface, private_message, public_channel_number, from_node_num)
                 
                 admin_message = f"Name Change Detected: {name_change_list[1]} / {name_change_list[2]} to {node_short_name} / {node_long_name}."
-                send_llm_message(interface, admin_message, admin_channel_number, "^all")
+                send_message(interface, admin_message, admin_channel_number, "^all")
                 notify_admin = True
 
         db_helper.add_or_update_node(node)
@@ -775,7 +779,7 @@ def onReceive(packet, interface):
                 log_message += f" - Unhandled Portnum"
                 notify_admin = True
                 admin_message = f"Unhandled Portnum: {portnum} from {node_short_name} - {node_long_name} ({from_node_num})"
-                send_llm_message(interface, admin_message, admin_channel_number, "^all")
+                send_message(interface, admin_message, admin_channel_number, "^all")
 
             sitrep.log_packet_received(portnum)
 
@@ -788,7 +792,7 @@ def onReceive(packet, interface):
         if notify_admin:
             # Notify admin if required
             log_message += f" Reported this to the admin: {log_message}"
-            #send_llm_message(interface, log_message, admin_channel_number, "^all")
+            #send_message(interface, log_message, admin_channel_number, "^all")
        
     except KeyError as e:
         logging.error(f"Error processing packet from {packet['from']}: {e}")
@@ -885,12 +889,12 @@ def check_node_health(interface, node):
         elif battery_level > 50:
             logging.info(f"Battery level is returning to normal for node {node['user']['shortName']} - {battery_level}%")
             # Clear any active alerts for this node
-            send_llm_callback = False
+            cleared = False
             for key in list(active_health_alerts.keys()):
                 if key.startswith(f"battery_{node['num']}"):
-                    send_llm_callback = True
+                    cleared = True
                     del active_health_alerts[key]
-            if send_llm_callback:
+            if cleared:
                 logging.info(f"Cleared active battery alerts for node {node['user']['shortName']}")
                 send_message(interface, f"Battery level is normal for node {node['user']['shortName']} - {battery_level}%", admin_channel_number, "^all")
 
@@ -1083,14 +1087,36 @@ def find_location_by_node_num(interface, node_num):
     return find_location_by_coordinates(position['latitude'], position['longitude'])
 
 def reply_to_direct_message(interface, message, channel, from_id):
-    """Answer a DM that isn't a command with an AI chat reply."""
+    """Answer a DM that isn't a command with a Gemini chat reply."""
     logging.info(f"Replying to direct message: {message}")
-    short_name = lookup_short_name(interface, from_id)
-    response_text = gemini_interface.generate_response(message, channel, short_name)
+    their_short = lookup_short_name(interface, from_id)
+    their_long = lookup_long_name(interface, from_id)
+    response_text = gemini_interface.reply_to_dm(message, from_id, their_long, their_short)
     if not response_text:
-        response_text = f"I'm the {short_name_for_bot()} auto-responder. Send 'help' for commands."
+        response_text = f"{short_name_for_bot()} here, the automated station. Send 'help' for commands."
     send_message(interface, response_text, channel, from_id)
     sitrep.log_message_sent("dm-reply")
+
+
+def refresh_identity(interface, location=None):
+    """Read the bot's name from its own node, so a rename in MeshMonitor or the app renames the bot."""
+    global short_name, long_name
+    try:
+        local_num = interface.getNode('^local').nodeNum
+        user = interface.nodesByNum.get(local_num, {}).get('user', {})
+        short_name = user.get('shortName') or short_name
+        long_name = user.get('longName') or long_name
+        sitrep.set_short_name(short_name)
+        sitrep.set_long_name(long_name)
+        gemini_interface.set_identity(
+            long_name=long_name,
+            short_name=short_name,
+            node_id=user.get('id'),
+            location=location,
+            help_text=", ".join(c.name for c in command_parser.commands if not c.admin_only),
+        )
+    except Exception as e:
+        logging.warning(f"Could not read the bot's own node name: {e}")
 
 
 def short_name_for_bot():
@@ -1325,85 +1351,17 @@ def send_trace_route(interface, node_num, channel, hop_limit=1, reply_to="^all")
         else:
             send_message(interface, f"Error tracing {node_num} - {short_name}: {e}", admin_channel_number, "^all")
 
-def send_llm_callback(message, channel, to_id, file_path=None, url=None):
+def send_feed_item(message, channel, to_id, file_path=None, url=None):
     """
-    Callback function to send a message to the LLM and receive a response.
-    Args:
-        message (str): The message to send.
-        channel (int): The channel to send the message to.
-        to_id (str): The ID of the recipient.
+    Callback for the RSS and web scraper modules: send an item as written,
+    with its link on the end.
     """
-    logging.info(f"send_llm_callback called with message: {message}, channel: {channel}, to_id: {to_id}")
-
-    if file_path:
-        logging.info(f"File path provided: {file_path}")
-        # Here you can handle the file if needed, e.g., upload it or process it.
-        # For now, we will just log it.
-        pdf_summary = gemini_interface.summarize_pdf(file_path)
-        message = f"{message}\nSummary: {pdf_summary}"
-
-    # Get the interface from the global variable
-    global interface
     if interface is None:
-        logging.error("Interface is not initialized. Cannot send LLM callback.")
+        logging.error("Interface is not initialized. Cannot send feed item.")
         return
-    
-    # If a URL is provided, use the send_llm_message_with_url function
-    if url:
-        logging.info(f"URL provided: {url}")
-        send_llm_message_with_url(interface, message, channel, to_id, url)
-    else:
-        logging.info("No URL provided, using send_llm_message function")
-        # Use the send_llm_message function to send the message
-        send_llm_message(interface, message, channel, to_id)
-
-def send_llm_message_with_url(interface, message, channel, to_id, url):
-    """
-    Send a message to the LLM with a URL and receive a response.
-    Args:
-        interface: The interface to interact with the mesh network.
-        message (str): The message to send.
-        channel (int): The channel to send the message to.
-        to_id (str): The ID of the recipient.
-        url (str): The URL to append to the message.
-    """
-    logging.info(f"send_llm_message_with_url called with message: {message}, channel: {channel}, to_id: {to_id}, url: {url}")
-
-    # Generate response using Gemini interface
-    response_text = gemini_interface.generate_response(message, channel)
-
-    if response_text:
-        # Append the URL to the response text
-        response_text += f"\n\nLink: {url}"
-        logging.info(f"Generated response with URL: {response_text}")
-    else:
-        logging.error("No response generated by the AI model. Sending original message.")
-        response_text = message + f"\n\nLink: {url}"
-
-    send_message(interface, response_text, channel, to_id)
-
-
-def send_llm_message(interface, message, channel, to_id):
-    """
-    Send a message after Gemini rewrites it in the bot's voice. Used for
-    announcements, alerts and summaries. Command replies use send_message so
-    their facts aren't changed. When the AI is off or fails, the original
-    text is sent.
-
-    Args:
-        interface: The interface to interact with the mesh network.
-        message (str): The message to send.
-        channel (int): The channel to send the message to.
-        to_id: "^all", or a node number for a DM.
-    """
-    try:
-        node_short_name = None
-        if isinstance(to_id, int):
-            node_short_name = lookup_short_name(interface, to_id)
-        response_text = gemini_interface.generate_response(message, channel, node_short_name)
-        send_message(interface, response_text or message, channel, to_id)
-    except Exception as e:
-        logging.error(f"Error in send_llm_message: {e}")
+    if url and url not in message:
+        message = f"{message}\nLink: {url}"
+    send_message(interface, message, channel, to_id)
 
 
 def send_message(interface, message, channel, to_id):
@@ -1507,7 +1465,7 @@ def send_position_request(interface, node_num):
         )
     except Exception as e:
         logging.error(f"Error sending position request: {e}")
-        #send_llm_message(interface, f"Error sending position request to node {node_num}: {e}", admin_channel_number, "^all")
+        #send_message(interface, f"Error sending position request to node {node_num}: {e}", admin_channel_number, "^all")
 
 
 def send_node_info(interface):
@@ -1603,139 +1561,62 @@ def send_weather_forecast(interface, latitude, longitude, node_short_name, node_
     """
     try:
         
-        forecast_text = weather_interface.get_forecast_string(latitude, longitude)
+        forecast_text = weather_interface.get_forecast_string(latitude, longitude, short=True)
         
         if not forecast_text:
             logging.error("No forecast data available.")
             return
         
-        message = f"Weather forecast for {node_short_name} ({node_long_name}) in :\n\n{forecast_text}"
+        message = f"{node_short_name}: {forecast_text}"
         
         #db_helper.write_weather_report(forecast_data, forecast_text)
         
-        send_llm_message(interface, message, channel, "^all")
+        send_message(interface, message, channel, "^all")
         
     except Exception as e:
         logging.error(f"Error sending weather forecast: {e}")
 
+def format_alert(prefix, alert_data):
+    """One weather alert as fixed text, word for word from the National Weather Service."""
+    return f"⚠️ {prefix} NWS {alert_data['event']} ({alert_data['severity']}): {alert_data['headline']}"
+
+
 def send_weather_alerts_if_needed(interface, channel):
     """
-    Check for weather alerts at the local node's location and broadcast any new alerts.
-    
+    Check for weather alerts at the local node's location and broadcast new,
+    updated and ended alerts. Alerts are safety information, so they are sent
+    as NWS wrote them, never reworded.
+
     Args:
         interface: The interface to interact with the mesh network.
+        channel (int): The channel to send alerts to.
     """
     try:
-        # Get local node's position for weather alerts
         local_node_info = interface.getMyNodeInfo()
-        
-        if not local_node_info or 'position' not in local_node_info or 'latitude' not in local_node_info['position'] or 'longitude' not in local_node_info['position']:
+        position = (local_node_info or {}).get('position', {})
+        if 'latitude' not in position or 'longitude' not in position:
             logging.debug("Can't check for alerts: Local node has no position information")
             return
-            
-        wx_lat = local_node_info['position']['latitude']
-        wx_lon = local_node_info['position']['longitude']
-        
-        # Update weather alerts
-        weather_interface.update_alerts(wx_lat, wx_lon)
 
-        # Check for expired alerts first
-        expired_alerts = weather_interface.get_expired_alerts()
-        if expired_alerts is not None and len(expired_alerts) > 0:
-            logging.info(f"Found {len(expired_alerts)} expired weather alerts")
-            
-            expired_message = f"The following weather alerts are no longer active:\n"
-            for alert_id, alert_data in expired_alerts.items():
-                expired_message += f"- {alert_data['event']}: {alert_data['headline']}\n"
+        weather_interface.update_alerts(position['latitude'], position['longitude'])
 
-            # Send to specified channel
-            send_llm_message(interface, expired_message, channel, "^all")
+        for alert_id, alert_data in (weather_interface.get_expired_alerts() or {}).items():
+            send_message(interface, f"NWS {alert_data['event']} has ended", channel, "^all")
             sitrep.log_message_sent("weather-alert-expired")
 
+        for alert_id, alert_data in (weather_interface.get_updated_alerts() or {}).items():
+            send_message(interface, format_alert("UPDATED", alert_data), channel, "^all")
+            sitrep.log_message_sent("weather-alert-updated")
 
-        # Check for updated alerts
-        updated_alerts = weather_interface.get_updated_alerts()
-        if updated_alerts is not None and len(updated_alerts) > 0:
-            logging.info(f"Found {len(updated_alerts)} updated weather alerts")
-            
-            for alert_id, alert_data in updated_alerts.items():
-                alert_message = f"UPDATED WEATHER ALERT\n"
-                alert_message += f"Type: {alert_data['event']}\n"
-                alert_message += f"Severity: {alert_data['severity']}\n"
-                alert_message += f"Urgency: {alert_data['urgency']}\n"
-                alert_message += f"{alert_data['headline']}"
-                alert_message += f"Onset: {alert_data['onset']}\n"
-                alert_message += f"Expires: {alert_data['expires']}\n"
-                alert_message += f"Description: {alert_data['description']}\n"
+        for alert_id, alert_data in (weather_interface.get_new_alerts() or {}).items():
+            send_message(interface, format_alert("NEW", alert_data), channel, "^all")
+            sitrep.log_message_sent("weather-alert-new")
 
-                # Send to specified channel
-                send_llm_message(interface, alert_message, channel, "^all")
-                sitrep.log_message_sent("weather-alert-updated")
-
-        # Check for new alerts
-        new_alerts = weather_interface.get_new_alerts()
-        if new_alerts is not None and len(new_alerts) > 0:
-            logging.info(f"Found {len(new_alerts)} new weather alerts")
-            logging.info(f"{new_alerts}")
-            
-            for alert_id, alert_data in new_alerts.items():
-                alert_message = f"NEW WEATHER ALERT\n"
-                alert_message += f"Type: {alert_data['event']}\n"
-                alert_message += f"Severity: {alert_data['severity']}\n"
-                alert_message += f"Urgency: {alert_data['urgency']}\n"
-                alert_message += f"{alert_data['headline']}\n"
-                alert_message += f"Onset: {alert_data['onset']}\n"
-                alert_message += f"Expires: {alert_data['expires']}\n"
-                alert_message += f"Description: {alert_data['description']}\n"
-
-                # Send to specified channel
-                send_llm_message(interface, alert_message, channel, "^all")
-                sitrep.log_message_sent("weather-alert-new")
-        
         weather_interface.clear_alerts()  # Clear alerts after processing
 
     except Exception as e:
         logging.error(f"Error checking for weather alerts: {e}")
-    
 
-        # Check for updated alerts
-        updated_alerts = weather_interface.get_updated_alerts()
-        if updated_alerts is not None and len(updated_alerts) > 0:
-            logging.info(f"Found {len(updated_alerts)} updated weather alerts")
-            
-            for alert_id, alert_data in updated_alerts.items():
-                alert_message = f"⚠️ UPDATED WEATHER ALERT ⚠️\n"
-                alert_message += f"Type: {alert_data['event']}\n"
-                alert_message += f"Severity: {alert_data['severity']}\n"
-                alert_message += f"Urgency: {alert_data['urgency']}\n"
-                alert_message += f"{alert_data['headline']}"
-
-                # Send to specified channel
-                send_llm_message(interface, alert_message, channel, "^all")
-                sitrep.log_message_sent("weather-alert-updated")
-
-        # Check for new alerts
-        new_alerts = weather_interface.get_new_alerts()
-        if new_alerts is not None and len(new_alerts) > 0:
-            logging.info(f"Found {len(new_alerts)} new weather alerts")
-            logging.info(f"{new_alerts}")
-            
-            for alert_id, alert_data in new_alerts.items():
-                alert_message = f"⚠️ NEW WEATHER ALERT ⚠️\n"
-                alert_message += f"Type: {alert_data['event']}\n"
-                alert_message += f"Severity: {alert_data['severity']}\n"
-                alert_message += f"Urgency: {alert_data['urgency']}\n"
-                alert_message += f"{alert_data['headline']}"
-
-                # Send to specified channel
-                send_llm_message(interface, alert_message, channel, "^all")
-                sitrep.log_message_sent("weather-alert-new")
-        
-        weather_interface.clear_alerts()  # Clear alerts after processing
-
-    except Exception as e:
-        logging.error(f"Error checking for weather alerts: {e}")
-    
 
 # Main loop
 logging.info("Starting Main Loop")
@@ -1797,7 +1678,7 @@ while True:
         # Check if heartbeat counter has reached the threshold
         if heartbeat_counter >= 5:
             logging.warning(f"WARNING: No packets received in {heartbeat_counter} iterations")
-            send_llm_message(interface, f"WARNING: No packets received by {node_info['user']['shortName']} in {heartbeat_counter} iterations. Radio may be non-responsive. Closing interface and reconnecting.", admin_channel_number, "^all")
+            send_message(interface, f"WARNING: No packets received by {node_info['user']['shortName']} in {heartbeat_counter} iterations. Radio may be non-responsive. Closing interface and reconnecting.", admin_channel_number, "^all")
             close_interface(interface)
             interface = None
             heartbeat_counter = 0  # Reset after sending the warning
@@ -1810,19 +1691,28 @@ while True:
         send_weather_forecast_if_needed(interface, admin_channel_number)
 
         
+        # Pick up a rename of the bot's own node
+        refresh_identity(interface)
+
+        # Once a day: summarize the warnings and errors logged since the last review
+        daily_log_review.run_if_due(
+            lambda text: send_message(interface, text, admin_channel_number, "^all"),
+            short_name,
+        )
+
         # Send a routine sitrep every 24 hours at 00:00 UTC        
         sitrep.send_sitrep_if_new_day(interface)
 
         # Check rss feed
         rss_interface.check_feeds_if_needed(
-            message_callback=send_llm_callback,
+            message_callback=send_feed_item,
             channel=admin_channel_number,
             destination="^all"
         )
 
         # Check for website updates
         web_scraper.scrape_websites_if_needed(
-            send_llm_callback,
+            send_feed_item,
             admin_channel_number,  # or public_channel_number if you prefer
             "^all",
             sitrep.log_message_sent
