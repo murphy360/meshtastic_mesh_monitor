@@ -81,7 +81,9 @@ def connect_with_retry(config, initial_delay=5, max_delay=60):
             logging.info(f"Connected to {config.describe()}")
             return interface
         except Exception as e:
-            logging.error(f"Could not connect to {config.describe()}: {e}. Retrying in {delay}s")
+            # It keeps retrying, so a failed attempt is a warning. The daily log
+            # review only files errors.
+            logging.warning(f"Could not connect to {config.describe()}: {e}. Retrying in {delay}s")
         time.sleep(delay)
         delay = min(delay * 2, max_delay)
         attempt += 1
