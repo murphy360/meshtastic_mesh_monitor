@@ -32,7 +32,7 @@ jobs:
       - name: Unit tests
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install --quiet pytest google-genai
+          .venv/bin/pip install --quiet pytest google-genai beautifulsoup4 requests
           .venv/bin/python -m pytest -q tests
   # The one job a ruleset requires (templates/rulesets/main.json).
   result:
