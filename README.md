@@ -1,16 +1,14 @@
 # Meshtastic Mesh Monitor
 
-A comprehensive monitoring system for Meshtastic mesh networks that provides RSS feed monitoring, web scraping, AI-powered responses, weather alerts, and situational reporting capabilities.
+A monitoring bot for Meshtastic mesh networks: weather and local news broadcasts, AI replies to direct messages, and situational reports.
 
 ## Features
 
-- 🌐 **RSS Feed Monitoring**: Automatically monitor RSS feeds and relay updates to the mesh
-- 📄 **Web Scraping**: Monitor websites for changes and new content
+- 📰 **Local News**: New items from the news MCP server (murphy360/news-mcp), relayed to the mesh
 - 🤖 **AI Integration**: Generate intelligent responses using Google Gemini AI
-- 🌦️ **Weather Alerts**: Monitor and relay weather alerts from weather.gov
+- 🌦️ **Weather**: Forecasts and NWS alerts from the weather MCP server (murphy360/weather-mcp)
 - 📊 **Situational Reports**: Generate and track network status reports
 - 👍 **Message Reactions**: Visual feedback with emoji reactions
-- 🔧 **Flexible Configuration**: File-based configuration with automatic loading
 
 ## Quick Start
 
@@ -31,11 +29,8 @@ sudo systemctl enable docker
    cd meshtastic_mesh_monitor
    ```
 
-2. **Create configuration** (see [Configuration](#configuration) section):
-   ```bash
-   cp config.json.example config.json
-   # Edit config.json with your feeds and settings
-   ```
+2. **Set the environment** (see [Configuration](#configuration)): the connection, and optionally the Gemini
+   key and the weather and news servers. `docker-compose-example.yaml` lists them all.
 
 3. **Build and run**:
    ```bash
@@ -45,14 +40,13 @@ sudo systemctl enable docker
    # Or manually:
    docker build -t meshtastic_mesh_monitor .
    docker run -d --name meshtastic_mesh_monitor \
-     -v $(pwd)/config.json:/config.json \
-     -v $(pwd)/data:/data \
+        -v $(pwd)/data:/data \
      meshtastic_mesh_monitor
    ```
 
 ## Configuration
 
-The monitor uses automatic configuration loading - simply create a `config.json` file and the interfaces load it automatically.
+Everything is set by environment variables. There is no configuration file.
 
 ### Connection Configuration
 
@@ -121,70 +115,34 @@ If meshtasticd is installed natively (`apt install meshtasticd`) instead of in D
 copy the presets into `/etc/meshtasticd/config.d/` and remove the `meshtasticd` service
 from the compose file; MeshMonitor still finds it on `127.0.0.1:4403`.
 
-### RSS Feeds and Web Scrapers
+### Weather and Local News
 
-Create a `config.json` file in the project root:
+The bot does not fetch weather or news itself. It asks two MCP servers, which run on another machine
+(Don't Panic in this setup):
 
-```json
-{
-  "rss_feeds": [
-    {
-      "id": "tech_news",
-      "name": "Tech News",
-      "url": "https://feeds.feedburner.com/TechCrunch",
-      "enabled": true,
-      "check_interval_hours": 2
-    }
-  ],
-  "web_scrapers": [
-    {
-      "id": "local_government",
-      "name": "City Website",
-      "url": "https://www.example.gov/news",
-      "enabled": true,
-      "check_interval_hours": 24,
-      "extractor_type": "links"
-    }
-  ]
-}
-```
+- **murphy360/weather-mcp** for forecasts and NWS alerts.
+- **murphy360/news-mcp** for local news. Its list of feeds and pages is its own setting, Twinsburg's by default.
 
-### Configuration Properties
+Each is off until both its URL and its key are set. The key is one of that server's `MCP_API_KEYS`: make one with
+`key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum`, give the server `mesh-bot:<hash>` and
+the bot the key.
 
-**RSS Feeds:**
-- `id`: Unique identifier (required)
-- `name`: Human-readable name (optional)
-- `url`: RSS feed URL (required)
-- `enabled`: Enable/disable monitoring (default: true)
-- `check_interval_hours`: Check frequency in hours (default: 1)
+| Setting              | What it does                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------- |
+| `WEATHER_MCP_URL`    | The weather server's MCP endpoint, e.g. `https://dontpanic.ddns.net/mcp/weather`.      |
+| `WEATHER_MCP_KEY`    | The bot's key for it.                                                                 |
+| `NEWS_MCP_URL`       | The news server's MCP endpoint, e.g. `https://dontpanic.ddns.net/mcp/news`.            |
+| `NEWS_MCP_KEY`       | The bot's key for it.                                                                 |
+| `NEWS_TOPICS`        | Optional. Only these topics, comma separated, e.g. `news,alerts,events`. Default: all. |
+| `NEWS_CHECK_MINUTES` | Optional. Minutes between news checks (15).                                           |
 
-**Web Scrapers:**
-- `id`: Unique identifier (required)
-- `name`: Human-readable name (optional)
-- `url`: Website URL to scrape (required)
-- `enabled`: Enable/disable monitoring (default: true)
-- `check_interval_hours`: Check frequency in hours (default: 1)
-- `extractor_type`: Content extraction method (`generic`, `links`, `twinsburg_links`)
-- `css_selector`: CSS selector for targeted content (optional)
+What the bot sends, all on the admin channel:
 
-### Automatic Loading
-
-The system automatically loads configuration:
-
-```python
-# No manual setup required - config loads automatically
-rss_interface = RSSInterface()
-web_scraper = WebScraperInterface()
-```
-
-### Backward Compatibility
-
-Environment variables are still supported for RSS feeds:
-
-```bash
-export RSS_FEED_NEWS="https://example.com/news.rss"
-export RSS_FEED_TECH="https://techsite.com/feed.xml"
-```
+- **Forecast**: one line every 6 hours for the bot's own node, and on the `forecast` command for the asker's node.
+- **Alerts**: checked every minute. A new or updated NWS alert is sent word for word; an alert that goes away
+  gets an "ended" line.
+- **News**: every check, each item the news server first saw since the last check, with its link. Items that were
+  already there when the server first read a source are old news and are never sent.
 
 ## Docker Configuration
 
@@ -206,15 +164,17 @@ BOT_ADMIN_NODES=!a1b2c3d4
 BOT_COOLDOWN_SECONDS=30
 BOT_DISABLED_COMMANDS=
 
-# Legacy RSS feeds (optional)
-RSS_FEED_NEWS=https://example.com/rss.xml
+# Weather and local news (optional, see "Weather and Local News")
+WEATHER_MCP_URL=https://dontpanic.ddns.net/mcp/weather
+WEATHER_MCP_KEY=your_key
+NEWS_MCP_URL=https://dontpanic.ddns.net/mcp/news
+NEWS_MCP_KEY=your_key
 ```
 
 ### Volume Mounts
 
 ```bash
 docker run -d \
-  -v $(pwd)/config.json:/config.json \
   -v $(pwd)/data:/data \
   --network host \
   -e MESHTASTIC_HOST=localhost \
@@ -231,7 +191,7 @@ is ignored.
 A message is a command only when it **starts** with the command, so "can you
 trace node abc?" does nothing while "trace node abc" or "!tracenode abc" runs.
 Gemini is used for one thing: replying to DMs that aren't commands. Everything
-else (command replies, announcements, weather alerts, RSS and web items) goes
+else (command replies, announcements, weather alerts, news items) goes
 out as plain text, so names, numbers and links are never reworded. The bot's
 name in those replies comes from its own node, so renaming the node renames the
 bot (checked every minute; open conversations start over).
@@ -308,21 +268,13 @@ MESHTASTIC_PORT=4404        # MeshMonitor's virtual node port
 
 ## Monitoring Features
 
-### RSS Feed Monitoring
-- Automatic detection of new RSS items
-- Configurable check intervals per feed
-- Rich message formatting with titles, links, and descriptions
-
-### Web Scraping
-- Monitor websites for new content and changes
-- Extract links, PDFs, and text content
-- Support for custom extractors
-- Automatic PDF download and processing
+### Local News
+- New items from the news MCP server, sent once each with their link
+- Topics and check interval set by environment variables
 
 ### Weather Alerts
-- Integration with weather.gov API
-- Automatic alert monitoring and relay
-- Geographical filtering for relevant alerts
+- NWS alerts from the weather MCP server, for the bot's own position
+- Sent word for word when new or updated, with a line when one ends
 
 ### Network Monitoring
 - Track node status and connectivity
@@ -342,8 +294,7 @@ docker logs --tail 100 meshtastic_mesh_monitor
 ```
 
 Logs include:
-- RSS feed check results
-- Web scraper activity
+- Weather and news checks
 - AI response generation
 - Network events and status
 - Configuration loading status
@@ -364,34 +315,20 @@ python src/mesh-monitor.py
 
 The monitor is designed for extensibility:
 
-- **RSS feeds**: Add new feeds to `config.json`
-- **Web scrapers**: Create custom extractors in `web_scraper_interface.py`
+- **News sources**: set them on the news server (murphy360/news-mcp, `NEWS_SOURCES_FILE`)
 - **AI responses**: Customize prompts in `gemini_interface.py`
 - **Monitoring**: Add new data sources following existing patterns
-
-### Testing Configuration
-
-Use the example script to test your configuration:
-
-```bash
-python example_config_usage.py
-```
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **Configuration not loading**
-   - Verify `config.json` is in the project root
-   - Check JSON syntax is valid
-   - Review logs for error messages
+1. **No weather or news**
+   - Check that `WEATHER_MCP_URL` and `WEATHER_MCP_KEY` (or the `NEWS_` pair) are both set
+   - `answered 401`: the key is not in that server's `MCP_API_KEYS`
+   - Ask the news server's `news_sources` tool which sources fail
 
-2. **Feeds not updating**
-   - Check `enabled` flag is set to `true`
-   - Verify `check_interval_hours` setting
-   - Ensure feed URLs are accessible
-
-3. **Connection issues**
+2. **Connection issues**
    - `Nothing listening on localhost:4404`: MeshMonitor is not running, or its Virtual Node
      is off (Dashboard -> Edit Source -> Virtual Node)
    - MeshMonitor can't reach the radio: check `docker logs meshtasticd` (a wrong HAT preset
@@ -400,7 +337,7 @@ python example_config_usage.py
      TCP API slot away from MeshMonitor
    - Verify `MESHTASTIC_HOST` / `MESHTASTIC_PORT`, or `SERIAL_PORT` for a USB radio
 
-4. **AI responses not working**
+3. **AI responses not working**
    - Verify `GEMINI_API_KEY` is set correctly
    - Check API quota and billing status
    - Review logs for API error messages
@@ -408,10 +345,8 @@ python example_config_usage.py
 ### Log Analysis
 
 Key log messages to monitor:
-- `RSS Interface initialized with X feeds`
-- `Web Scraper Interface initialized with X websites`
-- `Configuration loaded successfully`
-- `New RSS Item Detected` / `Update Detected`
+- `WEATHER_MCP_URL or WEATHER_MCP_KEY is not set: weather is off` (and the same for news)
+- `Error checking for weather alerts` / `Error checking the news`
 
 ## Build and Deployment
 
@@ -431,8 +366,6 @@ This script:
 
 Contributions are welcome! Areas for improvement:
 
-- Additional RSS feed sources
-- New web scraper extractors
 - Enhanced AI response capabilities
 - Mobile-friendly interfaces
 - Performance optimizations

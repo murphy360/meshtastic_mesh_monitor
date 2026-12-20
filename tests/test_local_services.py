@@ -1,0 +1,180 @@
+"""The bot's side of the weather and news MCP servers: the client, alert tracking and news announcements."""
+
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+from local_services import AlertWatcher, NewsWatcher, format_item, forecast_text, topics_from_env
+from mcp_client import McpClient, McpError, client_from_env
+
+T0 = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=None):
+        self.status_code = status
+        self._body = body
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+class FakeServer:
+    """A made-up MCP server: answers tools/call with the structured data a test sets for each tool."""
+
+    def __init__(self):
+        self.data = {}
+        self.calls = []
+        self.fail = None
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.calls.append((url, json, headers))
+        if self.fail == "down":
+            raise requests.ConnectionError("no route")
+        if isinstance(self.fail, int):
+            return FakeResponse(self.fail, {})
+        name = json["params"]["name"]
+        if name not in self.data:
+            return FakeResponse(200, {"jsonrpc": "2.0", "id": json["id"], "result": {"isError": True, "content": [{"type": "text", "text": f"no {name}"}]}})
+        value = self.data[name]
+        data = value(json["params"]["arguments"]) if callable(value) else value
+        return FakeResponse(200, {"jsonrpc": "2.0", "id": json["id"], "result": {"content": [], "structuredContent": data}})
+
+
+def client(server):
+    return McpClient("https://mcp.example/weather", "test-key", post=server.post)
+
+
+def alert(id_, event, message_type="Alert"):
+    return {"id": id_, "event": event, "severity": "Moderate", "headline": f"{event} in effect", "messageType": message_type}
+
+
+def test_client_sends_the_key_and_returns_structured_data():
+    s = FakeServer()
+    s.data["weather_brief"] = {"text": "Exampleville: Now 30F"}
+    assert client(s).call("weather_brief", {"latitude": 1}) == {"text": "Exampleville: Now 30F"}
+    url, body, headers = s.calls[0]
+    assert headers["Authorization"] == "Bearer test-key"
+    assert "text/event-stream" in headers["Accept"]
+    assert body["method"] == "tools/call"
+    assert body["params"] == {"name": "weather_brief", "arguments": {"latitude": 1}}
+
+
+def test_client_errors_are_readable():
+    s = FakeServer()
+    c = client(s)
+    for fail, want in (("down", "did not answer"), (401, "answered 401")):
+        s.fail = fail
+        try:
+            c.call("weather_brief")
+        except McpError as e:
+            assert want in str(e)
+        else:
+            raise AssertionError("no error")
+    s.fail = None
+    try:
+        c.call("weather_now")
+    except McpError as e:
+        assert "no weather_now" in str(e)
+
+
+def test_client_from_env_needs_both_url_and_key():
+    assert client_from_env({}, "WEATHER") is None
+    assert client_from_env({"WEATHER_MCP_URL": "https://x"}, "WEATHER") is None
+    c = client_from_env({"WEATHER_MCP_URL": " https://x ", "WEATHER_MCP_KEY": "k"}, "WEATHER")
+    assert c.url == "https://x"
+
+
+def test_forecast_text_or_none():
+    s = FakeServer()
+    s.data["weather_brief"] = lambda a: {"text": f"brief {a['max_bytes']}"}
+    assert forecast_text(client(s), 1.0, 2.0, max_bytes=190) == "brief 190"
+    s.fail = 503
+    assert forecast_text(client(s), 1.0, 2.0) is None
+
+
+def test_alerts_new_updated_and_ended():
+    s = FakeServer()
+    w = AlertWatcher(client(s))
+    sent = []
+    s.data["weather_alerts"] = {"alerts": [alert("a1", "Winter Storm Watch")]}
+    w.check_if_due(1.0, 2.0, sent.append, now=T0)
+    assert sent == ["⚠️ NEW NWS Winter Storm Watch (Moderate): Winter Storm Watch in effect"]
+
+    # Within the interval: no call at all.
+    w.check_if_due(1.0, 2.0, sent.append, now=T0 + timedelta(seconds=10))
+    assert len(s.calls) == 1
+
+    # NWS updates the watch (new id) and adds an advisory.
+    s.data["weather_alerts"] = {"alerts": [alert("a2", "Winter Storm Watch", "Update"), alert("b1", "Wind Advisory")]}
+    sent.clear()
+    w.check_if_due(1.0, 2.0, sent.append, now=T0 + timedelta(minutes=2))
+    assert sent == [
+        "⚠️ UPDATED NWS Winter Storm Watch (Moderate): Winter Storm Watch in effect",
+        "⚠️ NEW NWS Wind Advisory (Moderate): Wind Advisory in effect",
+    ]
+
+    s.data["weather_alerts"] = {"alerts": [alert("a2", "Winter Storm Watch", "Update")]}
+    sent.clear()
+    w.check_if_due(1.0, 2.0, sent.append, now=T0 + timedelta(minutes=4))
+    assert sent == ["NWS Wind Advisory has ended"]
+
+
+def test_alerts_a_failed_check_changes_nothing():
+    s = FakeServer()
+    w = AlertWatcher(client(s))
+    sent = []
+    s.data["weather_alerts"] = {"alerts": [alert("a1", "Flood Warning")]}
+    w.check_if_due(1.0, 2.0, sent.append, now=T0)
+    s.fail = "down"
+    w.check_if_due(1.0, 2.0, sent.append, now=T0 + timedelta(minutes=2))
+    s.fail = None
+    w.check_if_due(1.0, 2.0, sent.append, now=T0 + timedelta(minutes=4))
+    assert sent == ["⚠️ NEW NWS Flood Warning (Moderate): Flood Warning in effect"]
+
+
+def item(title, **extra):
+    return {"source": "town_news", "sourceName": "Exampletown news", "title": title, "link": f"https://town.example/{title}", **extra}
+
+
+def test_news_sends_new_items_oldest_first_and_moves_since_to_the_server_time():
+    s = FakeServer()
+    w = NewsWatcher(client(s), interval=timedelta(minutes=15), now=T0)
+    sent = []
+    s.data["news_latest"] = {"items": [item("second"), item("first")], "checkedAt": "2030-01-01T12:05:00.000Z"}
+    assert w.check_if_due(sent.append, now=T0 + timedelta(minutes=1)) == 2
+    assert sent == [
+        "📰 Exampletown news: first\nhttps://town.example/first",
+        "📰 Exampletown news: second\nhttps://town.example/second",
+    ]
+    assert s.calls[0][1]["params"]["arguments"] == {"since": T0.isoformat(), "limit": 10}
+    assert w.since == datetime(2030, 1, 1, 12, 5, tzinfo=timezone.utc)
+
+    # Not due yet.
+    assert w.check_if_due(sent.append, now=T0 + timedelta(minutes=5)) == 0
+    assert len(s.calls) == 1
+
+
+def test_news_a_failed_check_keeps_its_start_time():
+    s = FakeServer()
+    w = NewsWatcher(client(s), now=T0)
+    s.fail = 500
+    assert w.check_if_due(lambda t: None, now=T0 + timedelta(minutes=20)) == 0
+    assert w.since == T0
+
+
+def test_news_by_topic():
+    s = FakeServer()
+    s.data["news_latest"] = lambda a: {"items": [item(a["topic"])]}
+    w = NewsWatcher(client(s), topics=topics_from_env(" alerts, events ,"), now=T0)
+    sent = []
+    w.check_if_due(sent.append, now=T0 + timedelta(minutes=1))
+    assert [c[1]["params"]["arguments"]["topic"] for c in s.calls] == ["alerts", "events"]
+    assert len(sent) == 2
+
+
+def test_event_items_say_when():
+    text = format_item(item("Council Meeting", event={"dates": "January 8, 2030", "times": "7:00 PM", "location": "Hall"}))
+    assert text == "📰 Exampletown news: Council Meeting\nJanuary 8, 2030, 7:00 PM\nhttps://town.example/Council Meeting"

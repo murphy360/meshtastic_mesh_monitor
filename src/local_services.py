@@ -1,0 +1,141 @@
+"""Weather and local news for the mesh, from the weather and news MCP servers.
+
+The servers fetch and parse; the bot decides what to broadcast and remembers what it has sent. Every broadcast is
+fixed text: alerts are word for word from the National Weather Service.
+"""
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional
+
+from mcp_client import McpClient, McpError
+
+Send = Callable[[str], None]
+
+
+def forecast_text(client: McpClient, latitude: float, longitude: float, max_bytes: int = 200) -> Optional[str]:
+    """One line of weather for a point (alerts, now, the next periods), or None when the service fails."""
+    try:
+        data = client.call(
+            "weather_brief",
+            {"latitude": latitude, "longitude": longitude, "max_bytes": max_bytes},
+        )
+    except McpError as e:
+        logging.error(f"Error getting the weather brief: {e}")
+        return None
+    return data.get("text") or None
+
+
+def format_alert(prefix: str, alert: Dict[str, Any]) -> str:
+    """One weather alert as fixed text, word for word from the National Weather Service."""
+    severity = alert.get("severity") or "Unknown"
+    headline = alert.get("headline") or alert.get("event")
+    return f"⚠️ {prefix} NWS {alert['event']} ({severity}): {headline}"
+
+
+class AlertWatcher:
+    """Broadcasts NWS alerts for a point: new and updated ones, and an "ended" line when one goes away.
+
+    NWS gives each alert an id. An update comes as a new id with messageType Update, and the old id goes away
+    without an "ended" line, so an event that is still active is never announced as ended.
+    """
+
+    def __init__(self, client: McpClient, interval: timedelta = timedelta(minutes=1)):
+        self.client = client
+        self.interval = interval
+        self.last_check: Optional[datetime] = None
+        self.active: Dict[str, Dict[str, Any]] = {}
+
+    def check_if_due(self, latitude: float, longitude: float, send: Send, now: Optional[datetime] = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        if self.last_check and now - self.last_check < self.interval:
+            return
+        self.last_check = now
+        try:
+            data = self.client.call("weather_alerts", {"latitude": latitude, "longitude": longitude})
+        except McpError as e:
+            logging.error(f"Error checking for weather alerts: {e}")
+            return
+        current = {a["id"]: a for a in data.get("alerts", []) if a.get("id") and a.get("event")}
+        for alert_id, alert in current.items():
+            if alert_id in self.active:
+                continue
+            prefix = "UPDATED" if alert.get("messageType") == "Update" else "NEW"
+            send(format_alert(prefix, alert))
+        still = {a["event"] for a in current.values()}
+        for alert_id, alert in self.active.items():
+            if alert_id not in current and alert["event"] not in still:
+                send(f"NWS {alert['event']} has ended")
+        self.active = current
+
+
+def format_item(item: Dict[str, Any]) -> str:
+    """One news item as fixed text: where from, the title, when for an event, and the link."""
+    lines = [f"📰 {item.get('sourceName', item.get('source', 'News'))}: {item.get('title', '')}"]
+    event = item.get("event") or {}
+    when = ", ".join(x for x in (event.get("dates"), event.get("times")) if x)
+    if when:
+        lines.append(when)
+    if item.get("link"):
+        lines.append(item["link"])
+    return "\n".join(lines)
+
+
+class NewsWatcher:
+    """Broadcasts items the news server first saw since the last check.
+
+    The server marks items that were there when it first read a source as old news, so a new source or a fresh
+    install never floods the channel. A failed check keeps its start time, so nothing is lost.
+    """
+
+    def __init__(
+        self,
+        client: McpClient,
+        interval: timedelta = timedelta(minutes=15),
+        topics: Optional[List[str]] = None,
+        limit: int = 10,
+        now: Optional[datetime] = None,
+    ):
+        self.client = client
+        self.interval = interval
+        self.topics = topics or []
+        self.limit = limit
+        self.since = now or datetime.now(timezone.utc)
+        self.last_check: Optional[datetime] = None
+
+    def check_if_due(self, send: Send, now: Optional[datetime] = None) -> int:
+        now = now or datetime.now(timezone.utc)
+        if self.last_check and now - self.last_check < self.interval:
+            return 0
+        self.last_check = now
+        sent = 0
+        checked_at = None
+        for topic in self.topics or [None]:
+            args: Dict[str, Any] = {"since": self.since.isoformat(), "limit": self.limit}
+            if topic:
+                args["topic"] = topic
+            try:
+                data = self.client.call("news_latest", args)
+            except McpError as e:
+                logging.error(f"Error checking the news: {e}")
+                return sent
+            for item in reversed(data.get("items", [])):
+                send(format_item(item))
+                sent += 1
+            checked_at = data.get("checkedAt") or checked_at
+        # The server's own clock: an item it stamps while answering is after `now` here, and must not come back.
+        self.since = _parse_time(checked_at) or now
+        return sent
+
+
+def _parse_time(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def topics_from_env(raw: Optional[str]) -> List[str]:
+    return [t.strip() for t in (raw or "").split(",") if t.strip()]
