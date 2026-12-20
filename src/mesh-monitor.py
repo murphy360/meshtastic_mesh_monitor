@@ -13,9 +13,8 @@ import logging
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from gemini_interface import GeminiInterface
-from weather_gov_interface import WeatherGovInterface
-from rss_interface import RSSInterface
-from web_scraper_interface import WebScraperInterface
+import local_services
+from mcp_client import client_from_env
 from radio_connection import RadioConnectionConfig, connect_with_retry
 import bot_commands
 from message_utils import chunk_message
@@ -64,19 +63,20 @@ bot_config = bot_commands.BotConfig.from_env(public_channel=public_channel_numbe
 command_parser = bot_commands.CommandParser(disabled=bot_config.disabled_commands)
 bot_cooldown = bot_commands.Cooldown(bot_config.cooldown_seconds)
 
-# Initialize weather interface
-weather_interface = WeatherGovInterface(user_agent="MeshtasticMeshMonitor/1.0")
-
-# Add these global variables at the beginning of the file, with the other globals
-last_alert_check_time = datetime.now(timezone.utc)
-alert_check_interval = timedelta(minutes=1)  # Check for alerts every minute
-previous_alerts = None  # Store previous alerts to detect changes
-
-# Initialize RSS interface (config manager will be initialized internally)
-rss_interface = RSSInterface()
-
-# Initialize web scraper interface (config manager will be initialized internally)
-web_scraper = WebScraperInterface(discard_initial_items=True)
+# Weather and local news come from their MCP servers on Don't Panic (murphy360/weather-mcp, murphy360/news-mcp).
+# Each is off until its URL and key are set.
+weather_client = client_from_env(os.environ, "WEATHER")
+alert_watcher = local_services.AlertWatcher(weather_client) if weather_client else None
+news_client = client_from_env(os.environ, "NEWS")
+news_watcher = (
+    local_services.NewsWatcher(
+        news_client,
+        interval=timedelta(minutes=int(os.environ.get("NEWS_CHECK_MINUTES", "15"))),
+        topics=local_services.topics_from_env(os.environ.get("NEWS_TOPICS")),
+    )
+    if news_client
+    else None
+)
 
 logging.info("Starting Mesh Monitor")
 
@@ -1351,19 +1351,6 @@ def send_trace_route(interface, node_num, channel, hop_limit=1, reply_to="^all")
         else:
             send_message(interface, f"Error tracing {node_num} - {short_name}: {e}", admin_channel_number, "^all")
 
-def send_feed_item(message, channel, to_id, file_path=None, url=None):
-    """
-    Callback for the RSS and web scraper modules: send an item as written,
-    with its link on the end.
-    """
-    if interface is None:
-        logging.error("Interface is not initialized. Cannot send feed item.")
-        return
-    if url and url not in message:
-        message = f"{message}\nLink: {url}"
-    send_message(interface, message, channel, to_id)
-
-
 def send_message(interface, message, channel, to_id):
     """
     Send text to a channel or node, split into numbered packets on word
@@ -1559,63 +1546,45 @@ def send_weather_forecast(interface, latitude, longitude, node_short_name, node_
         node_long_name (str): The long name of the node to send the forecast to.
         channel (int): The channel to send the message to.
     """
-    try:
-        
-        forecast_text = weather_interface.get_forecast_string(latitude, longitude, short=True)
-        
-        if not forecast_text:
-            logging.error("No forecast data available.")
-            return
-        
-        message = f"{node_short_name}: {forecast_text}"
-        
-        #db_helper.write_weather_report(forecast_data, forecast_text)
-        
-        send_message(interface, message, channel, "^all")
-        
-    except Exception as e:
-        logging.error(f"Error sending weather forecast: {e}")
-
-def format_alert(prefix, alert_data):
-    """One weather alert as fixed text, word for word from the National Weather Service."""
-    return f"⚠️ {prefix} NWS {alert_data['event']} ({alert_data['severity']}): {alert_data['headline']}"
-
+    if weather_client is None:
+        logging.info("Weather is off: WEATHER_MCP_URL and WEATHER_MCP_KEY are not set")
+        return
+    # One mesh packet: 200 bytes, less the "SHRT: " in front.
+    forecast_text = local_services.forecast_text(weather_client, latitude, longitude, max_bytes=190)
+    if not forecast_text:
+        logging.error("No forecast data available.")
+        return
+    send_message(interface, f"{node_short_name}: {forecast_text}", channel, "^all")
 
 def send_weather_alerts_if_needed(interface, channel):
     """
-    Check for weather alerts at the local node's location and broadcast new,
-    updated and ended alerts. Alerts are safety information, so they are sent
-    as NWS wrote them, never reworded.
-
-    Args:
-        interface: The interface to interact with the mesh network.
-        channel (int): The channel to send alerts to.
+    Broadcast new, updated and ended NWS alerts for the local node's position.
+    Alerts are safety information, so they are sent as NWS wrote them, never reworded.
     """
-    try:
-        local_node_info = interface.getMyNodeInfo()
-        position = (local_node_info or {}).get('position', {})
-        if 'latitude' not in position or 'longitude' not in position:
-            logging.debug("Can't check for alerts: Local node has no position information")
-            return
+    if alert_watcher is None:
+        return
+    position = (interface.getMyNodeInfo() or {}).get('position', {})
+    if 'latitude' not in position or 'longitude' not in position:
+        logging.debug("Can't check for alerts: Local node has no position information")
+        return
 
-        weather_interface.update_alerts(position['latitude'], position['longitude'])
+    def send(text):
+        send_message(interface, text, channel, "^all")
+        sitrep.log_message_sent("weather-alert")
 
-        for alert_id, alert_data in (weather_interface.get_expired_alerts() or {}).items():
-            send_message(interface, f"NWS {alert_data['event']} has ended", channel, "^all")
-            sitrep.log_message_sent("weather-alert-expired")
+    alert_watcher.check_if_due(position['latitude'], position['longitude'], send)
 
-        for alert_id, alert_data in (weather_interface.get_updated_alerts() or {}).items():
-            send_message(interface, format_alert("UPDATED", alert_data), channel, "^all")
-            sitrep.log_message_sent("weather-alert-updated")
 
-        for alert_id, alert_data in (weather_interface.get_new_alerts() or {}).items():
-            send_message(interface, format_alert("NEW", alert_data), channel, "^all")
-            sitrep.log_message_sent("weather-alert-new")
+def send_news_if_needed(interface, channel):
+    """Broadcast local news items that the news server first saw since the last check."""
+    if news_watcher is None:
+        return
 
-        weather_interface.clear_alerts()  # Clear alerts after processing
+    def send(text):
+        send_message(interface, text, channel, "^all")
+        sitrep.log_message_sent("news-item")
 
-    except Exception as e:
-        logging.error(f"Error checking for weather alerts: {e}")
+    news_watcher.check_if_due(send)
 
 
 # Main loop
@@ -1703,20 +1672,8 @@ while True:
         # Send a routine sitrep every 24 hours at 00:00 UTC        
         sitrep.send_sitrep_if_new_day(interface)
 
-        # Check rss feed
-        rss_interface.check_feeds_if_needed(
-            message_callback=send_feed_item,
-            channel=admin_channel_number,
-            destination="^all"
-        )
-
-        # Check for website updates
-        web_scraper.scrape_websites_if_needed(
-            send_feed_item,
-            admin_channel_number,  # or public_channel_number if you prefer
-            "^all",
-            sitrep.log_message_sent
-        )
+        # Local news from the news server
+        send_news_if_needed(interface, admin_channel_number)
 
         logging.info(f"\n\n \
         **************************************************************\n    \
