@@ -155,7 +155,10 @@ class RSSInterface:
         
         url = self.feeds[feed_id]
         new_items = []
-        
+        # Count this as a check even if it fails, so a dead or slow feed is
+        # retried once per interval rather than on every pass of the main loop.
+        self.last_check_time[feed_id] = datetime.now(timezone.utc)
+
         try:
             response = requests.get(url, timeout=10)
             response.raise_for_status()           

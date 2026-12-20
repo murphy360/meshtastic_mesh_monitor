@@ -466,13 +466,21 @@ class SQLiteHelper:
         """
         try:
             # Check if connection already exists
-            existing = self.query_data("node_connections", "*", f"node1 = '{node1}' AND node2 = '{node2}' AND connection_type = '{connection_type}'")
-            
+            key = (node1, node2, connection_type)
+            existing = self.conn.execute(
+                "SELECT key FROM node_connections WHERE node1 = ? AND node2 = ? AND connection_type = ?",
+                key,
+            ).fetchall()
+
             if existing:
-                # Update existing connection
-                self.update_data("node_connections", 
-                               f"snr = {snr}, last_seen = '{timestamp}', hop_count = {hop_count}, updated_at = '{timestamp}'",
-                               f"node1 = '{node1}' AND node2 = '{node2}' AND connection_type = '{connection_type}'")
+                # Update existing connection. Parameters, not f-strings: short
+                # names can hold quotes, and update_data() sets only one column.
+                self.conn.execute(
+                    "UPDATE node_connections SET snr = ?, last_seen = ?, hop_count = ?, updated_at = ? "
+                    "WHERE node1 = ? AND node2 = ? AND connection_type = ?",
+                    (snr, timestamp, hop_count, timestamp) + key,
+                )
+                self.conn.commit()
             else:
                 # Insert new connection
                 self.insert_data("node_connections", (

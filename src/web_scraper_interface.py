@@ -297,6 +297,9 @@ class WebScraperInterface:
         custom_parser = config['custom_parser']
         
         new_items = []
+        # Count this as a check even if it fails, so a dead or slow site is
+        # retried once per interval rather than on every pass of the main loop.
+        self.last_check_time[website_id] = datetime.now(timezone.utc)
         
         try:
             # Fetch the webpage
