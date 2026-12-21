@@ -135,6 +135,27 @@ def test_alerts_a_failed_check_changes_nothing():
     assert sent == ["⚠️ NEW NWS Flood Warning (Moderate): Flood Warning in effect"]
 
 
+def test_alerts_one_failed_check_is_a_warning_and_a_lasting_outage_an_error(caplog):
+    # Issues #47, #48 and #49: NWS or DNS failing once in a day of checks every minute is not a bug.
+    s = FakeServer()
+    w = AlertWatcher(client(s), failures_before_error=3)
+    s.fail = "down"
+    caplog.set_level("WARNING")
+    for minute in range(3):
+        w.check_if_due(1.0, 2.0, lambda _: None, now=T0 + timedelta(minutes=minute))
+    levels = [r.levelname for r in caplog.records]
+    assert levels == ["WARNING", "WARNING", "ERROR"]
+    assert "3 checks in a row" in caplog.records[-1].getMessage()
+
+    caplog.clear()
+    s.fail = None
+    s.data["weather_alerts"] = {"alerts": []}
+    w.check_if_due(1.0, 2.0, lambda _: None, now=T0 + timedelta(minutes=3))
+    s.fail = "down"
+    w.check_if_due(1.0, 2.0, lambda _: None, now=T0 + timedelta(minutes=4))
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+
+
 def item(title, **extra):
     return {"source": "town_news", "sourceName": "Exampletown news", "title": title, "link": f"https://town.example/{title}", **extra}
 

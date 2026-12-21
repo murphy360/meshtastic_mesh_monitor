@@ -140,7 +140,8 @@ What the bot sends, all on the admin channel:
 
 - **Forecast**: one line every 6 hours for the bot's own node, and on the `forecast` command for the asker's node.
 - **Alerts**: checked every minute. A new or updated NWS alert is sent word for word; an alert that goes away
-  gets an "ended" line.
+  gets an "ended" line. A check that fails is logged as a warning and tried again the next minute. After five
+  failed checks in a row it is logged as an error, so the daily log review files it.
 - **News**: every check, each item the news server first saw since the last check, with its link. Items that were
   already there when the server first read a source are old news and are never sent.
 
@@ -346,7 +347,10 @@ The monitor is designed for extensibility:
 
 Key log messages to monitor:
 - `WEATHER_MCP_URL or WEATHER_MCP_KEY is not set: weather is off` (and the same for news)
-- `Error checking for weather alerts` / `Error checking the news`
+- `Error checking for weather alerts (N checks in a row)` / `Error checking the news`
+- `Weather alert check failed, will retry` is a warning: NWS or the network failed once, and the next check retries
+- `Packet from <number>, which has sent no NodeInfo yet: ignored` is normal: the radio heard a node it does not
+  know yet, often an encrypted packet from a stranger
 
 ## Build and Deployment
 

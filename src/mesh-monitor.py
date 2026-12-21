@@ -19,6 +19,7 @@ from radio_connection import RadioConnectionConfig, connect_with_retry
 import bot_commands
 from message_utils import chunk_message
 import log_review
+import node_lookup
 
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
@@ -268,7 +269,10 @@ def onReceivePosition(packet, interface):
     node_short_name = lookup_short_name(interface, from_node_num)
     node_long_name = lookup_long_name(interface, from_node_num)
     
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     
     is_fast_moving = False
     is_high_altitude = False
@@ -371,7 +375,10 @@ def onReceiveData(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveData")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -384,7 +391,10 @@ def onReceiveUser(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveUser")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -397,7 +407,10 @@ def onReceiveTelemetry(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveTelemetry")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -410,7 +423,10 @@ def onReceiveNeighborInfo(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveNeighborInfo")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -428,7 +444,10 @@ def onReceiveTraceRoute(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveTraceroute")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -559,7 +578,10 @@ def onReceiveWaypoint(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveWaypoint")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -621,7 +643,10 @@ def onReceiveNodeInfo(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveNodeInfo")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -636,7 +661,10 @@ def onReceiveRouting(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveRouting")
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     if localNode.nodeNum == from_node_num:
@@ -682,7 +710,10 @@ def onReceiveRangeTest(packet, interface):
     '''
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     sequence = packet['decoded']['text'].split(" ")[1]
     localNode = interface.getNode('^local')
 
@@ -715,7 +746,10 @@ def onReceive(packet, interface):
     from_node_num = packet['from']
     node_short_name = lookup_short_name(interface, from_node_num)
     node_long_name = lookup_long_name(interface, from_node_num)
-    node = interface.nodesByNum[from_node_num]
+    node = node_lookup.known_node(interface, from_node_num)
+    if node is None:
+        logging.info(f"Packet from {from_node_num}, which has sent no NodeInfo yet: ignored")
+        return
     localNode = interface.getNode('^local')
 
     global public_channel_number, admin_channel_number
@@ -953,11 +987,7 @@ def lookup_short_name(interface, node_num):
     Returns:
         str: The short name of the node.
     """
-    #logging.info(f"Looking up short name for node number {node_num}")
-    for n in interface.nodes.values():
-        if n["num"] == node_num:
-            return n["user"]["shortName"]
-    return "Unknown"
+    return node_lookup.short_name(interface, node_num)
 
 def lookup_long_name(interface, node_num):
     """
@@ -970,10 +1000,7 @@ def lookup_long_name(interface, node_num):
     Returns:
         str: The long name of the node.
     """
-    for n in interface.nodes.values():
-        if n["num"] == node_num:
-            return n["user"]["longName"]
-    return "Unknown"
+    return node_lookup.long_name(interface, node_num)
 
 def find_distance_between_nodes(interface, node1, node2):
     """
