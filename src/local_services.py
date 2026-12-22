@@ -38,11 +38,21 @@ class AlertWatcher:
 
     NWS gives each alert an id. An update comes as a new id with messageType Update, and the old id goes away
     without an "ended" line, so an event that is still active is never announced as ended.
+
+    The check runs every minute, so one that fails now and then (NWS slow, a DNS hiccup) is only a warning. It
+    becomes an error once `failures_before_error` checks in a row have failed, which means alerts are really down.
     """
 
-    def __init__(self, client: McpClient, interval: timedelta = timedelta(minutes=1)):
+    def __init__(
+        self,
+        client: McpClient,
+        interval: timedelta = timedelta(minutes=1),
+        failures_before_error: int = 5,
+    ):
         self.client = client
         self.interval = interval
+        self.failures_before_error = failures_before_error
+        self.failures = 0
         self.last_check: Optional[datetime] = None
         self.active: Dict[str, Dict[str, Any]] = {}
 
@@ -54,8 +64,13 @@ class AlertWatcher:
         try:
             data = self.client.call("weather_alerts", {"latitude": latitude, "longitude": longitude})
         except McpError as e:
-            logging.error(f"Error checking for weather alerts: {e}")
+            self.failures += 1
+            if self.failures >= self.failures_before_error:
+                logging.error(f"Error checking for weather alerts ({self.failures} checks in a row): {e}")
+            else:
+                logging.warning(f"Weather alert check failed, will retry: {e}")
             return
+        self.failures = 0
         current = {a["id"]: a for a in data.get("alerts", []) if a.get("id") and a.get("event")}
         for alert_id, alert in current.items():
             if alert_id in self.active:
