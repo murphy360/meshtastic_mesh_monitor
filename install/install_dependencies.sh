@@ -50,7 +50,7 @@ docker-compose --version
 
 # Additional: Add current user to docker group (optional)
 echo "Additional: Adding current user to docker group..."
-sudo usermod -aG docker $USER
+sudo usermod -aG docker "$USER"
 
 echo "======================================================"
 echo "Installation completed successfully!"
