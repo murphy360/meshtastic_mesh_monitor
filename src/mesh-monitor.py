@@ -6,6 +6,7 @@ from geopy import distance
 import meshtastic
 from meshtastic.protobuf import mesh_pb2, config_pb2, telemetry_pb2
 from meshtastic import BROADCAST_NUM
+from google.protobuf.message import DecodeError
 from sqlitehelper import SQLiteHelper
 from pubsub import pub
 from sitrep import SITREP
@@ -21,6 +22,7 @@ import bot_commands
 from message_utils import chunk_message
 import log_review
 import node_lookup
+import node_status
 
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
@@ -680,6 +682,26 @@ def onReceiveRouting(packet, interface):
     send_message(interface, admin_message, admin_channel_number, "^all")
     return
 
+def onReceiveNodeStatus(packet, interface):
+    """Keep the status text a node sends, and tell the admin channel when it changes."""
+    from_node_num = packet['from']
+    if from_node_num == interface.getNode('^local').nodeNum:
+        return  # Ignore our own packets
+    message = mesh_pb2.StatusMessage()
+    try:
+        message.ParseFromString(packet['decoded']['payload'])
+    except DecodeError:
+        logging.warning(f"Node status packet from {from_node_num} could not be read")
+        return
+    status = node_status.clean_status(message.status)
+    logging.info(f"[FUNCTION] onReceiveNodeStatus from {from_node_num}: {status}")
+    received_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    previous = db_helper.set_node_status(from_node_num, status, received_at)
+    admin_message = node_status.change_message(
+        lookup_short_name(interface, from_node_num), lookup_long_name(interface, from_node_num), previous, status)
+    if admin_message:
+        send_message(interface, admin_message, admin_channel_number, "^all")
+
 def onReceiveRangeTest(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveRangeTest")
     '''
@@ -810,7 +832,7 @@ def onReceive(packet, interface):
 
             log_message = f"[FUNCTION] onReceive - Portnum: {portnum} " + log_message
 
-            if portnum not in unhandled_packets.HANDLED_PORTNUMS:
+            if portnum not in unhandled_packets.HANDLED_PORTNUMS and not unhandled_packets.is_own_admin_packet(packet):
                 log_message += f" - Unhandled Portnum"
                 if unhandled_reporter.should_report(portnum, from_node_num):
                     notify_admin = True
@@ -1299,6 +1321,17 @@ def cmd_remove_aircraft(interface, args, channel, reply_to, from_id, reply):
         sitrep.log_message_sent("aircraft-removed")
 
 
+def cmd_node_status(interface, args, channel, reply_to, from_id, reply):
+    node = _find_node_or_reply(interface, args, reply)
+    if node:
+        latest = db_helper.get_node_status(node['num'])
+        short = node['user']['shortName']
+        if latest and latest[0]:
+            reply(f"{short} status: {latest[0]} (heard {latest[1]})")
+        else:
+            reply(f"{short} has no status")
+
+
 def cmd_send_node_info(interface, args, channel, reply_to, from_id, reply):
     reply("Sent my node info" if send_node_info(interface) else "Couldn't send my node info, see the log")
 
@@ -1322,6 +1355,7 @@ COMMAND_HANDLERS = {
     "tracenode": cmd_trace_node,
     "setaircraft": cmd_set_aircraft,
     "removeaircraft": cmd_remove_aircraft,
+    "nodestatus": cmd_node_status,
     "sendnodeinfo": cmd_send_node_info,
     "sendposition": cmd_send_position,
 }
@@ -1633,6 +1667,7 @@ pub.subscribe(onReceiveRouting, "meshtastic.receive.routing")
 pub.subscribe(onReceiveNodeInfo, "meshtastic.receive.nodeinfo")
 pub.subscribe(onReceiveRangeTest, "meshtastic.receive.data.rangetestapp")  # RANGE_TEST_APP portnum is 66
 pub.subscribe(onReceiveRangeTest, "meshtastic.receive.rangetestapp")
+pub.subscribe(onReceiveNodeStatus, "meshtastic.receive.data.NODE_STATUS_APP")
 pub.subscribe(onReceiveData, "meshtastic.receive.data")
 pub.subscribe(onConnection, "meshtastic.connection.established")
 pub.subscribe(onDisconnect, "meshtastic.connection.lost")

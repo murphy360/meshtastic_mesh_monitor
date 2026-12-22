@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-from unhandled_packets import HANDLED_PORTNUMS, UnhandledPacketReporter
+from unhandled_packets import HANDLED_PORTNUMS, UnhandledPacketReporter, is_own_admin_packet
 
 T0 = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
@@ -31,3 +31,14 @@ def test_old_reports_are_forgotten():
 
 def test_range_test_has_a_handler():
     assert "RANGE_TEST_APP" in HANDLED_PORTNUMS
+
+
+def packet(portnum, sender, to):
+    return {"from": sender, "to": to, "decoded": {"portnum": portnum}}
+
+
+def test_only_a_nodes_admin_message_to_itself_is_its_own():
+    assert is_own_admin_packet(packet("ADMIN_APP", 101, 101))
+    assert not is_own_admin_packet(packet("ADMIN_APP", 202, 101))
+    assert not is_own_admin_packet(packet("PAXCOUNTER_APP", 101, 101))
+    assert not is_own_admin_packet({"from": 101, "decoded": {"portnum": "ADMIN_APP"}})

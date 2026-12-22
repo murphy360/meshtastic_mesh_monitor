@@ -50,6 +50,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("tracenode", ("trace node",), "tracenode <node>", admin_only=True, takes_node=True),
     Command("setaircraft", ("set aircraft",), "setaircraft <node>", admin_only=True, takes_node=True),
     Command("removeaircraft", ("remove aircraft",), "removeaircraft <node>", admin_only=True, takes_node=True),
+    Command("nodestatus", ("node status",), "nodestatus <node>", admin_only=True, takes_node=True),
     Command("sendnodeinfo", ("send node info",), "sendnodeinfo", admin_only=True),
     Command("sendposition", ("send position",), "sendposition <node>", admin_only=True, takes_node=True),
 )
