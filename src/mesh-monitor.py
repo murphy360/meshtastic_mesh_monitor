@@ -15,6 +15,7 @@ from collections import defaultdict
 from gemini_interface import GeminiInterface
 import local_services
 from mcp_client import client_from_env
+import unhandled_packets
 from radio_connection import RadioConnectionConfig, connect_with_retry
 import bot_commands
 from message_utils import chunk_message
@@ -62,6 +63,7 @@ gemini_interface = GeminiInterface()
 bot_config = bot_commands.BotConfig.from_env(public_channel=public_channel_number, admin_channel=admin_channel_number)
 command_parser = bot_commands.CommandParser(disabled=bot_config.disabled_commands)
 bot_cooldown = bot_commands.Cooldown(bot_config.cooldown_seconds)
+unhandled_reporter = unhandled_packets.UnhandledPacketReporter()  # Limits "Unhandled Portnum" admin messages
 
 # Weather and local news come from their MCP servers on Don't Panic (murphy360/weather-mcp, murphy360/news-mcp).
 # Each is off until its URL and key are set.
@@ -770,16 +772,16 @@ def onReceive(packet, interface):
             check_node_health(interface, node)
 
         if 'decoded' in packet:
-            portnums_handled = ['TEXT_MESSAGE_APP', 'POSITION_APP', 'NEIGHBORINFO_APP', 'WAYPOINT_APP', 'TRACEROUTE_APP', 'TELEMETRY_APP', 'NODEINFO_APP', 'ROUTING_APP']
             portnum = packet['decoded']['portnum']
 
             log_message = f"[FUNCTION] onReceive - Portnum: {portnum} " + log_message
 
-            if portnum not in portnums_handled:
+            if portnum not in unhandled_packets.HANDLED_PORTNUMS:
                 log_message += f" - Unhandled Portnum"
-                notify_admin = True
-                admin_message = f"Unhandled Portnum: {portnum} from {node_short_name} - {node_long_name} ({from_node_num})"
-                send_message(interface, admin_message, admin_channel_number, "^all")
+                if unhandled_reporter.should_report(portnum, from_node_num):
+                    notify_admin = True
+                    admin_message = f"Unhandled Portnum: {portnum} from {node_short_name} - {node_long_name} ({from_node_num})"
+                    send_message(interface, admin_message, admin_channel_number, "^all")
 
             sitrep.log_packet_received(portnum)
 
