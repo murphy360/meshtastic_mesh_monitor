@@ -35,7 +35,7 @@ sudo systemctl enable docker
 3. **Build and run**:
    ```bash
    # Quick deployment script
-   ./build_and_deploy.sh
+   ./build_and_deploy_image.sh
    
    # Or manually:
    docker build -t meshtastic_mesh_monitor .
@@ -366,10 +366,10 @@ Key log messages to monitor:
 
 ## Build and Deployment
 
-The `build_and_deploy.sh` script automates deployment:
+The `build_and_deploy_image.sh` script automates deployment:
 
 ```bash
-./build_and_deploy.sh
+./build_and_deploy_image.sh
 ```
 
 This script:

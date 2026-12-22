@@ -7,14 +7,14 @@ branch=${1:-main}
 
 function print_section() {
     printf "\n\n\n***************************************************\n"
-    printf "$1\n"
+    printf '%s\n' "$1"
     printf "***************************************************\n\n\n"
 }
 
 # Checkout to the specified branch
 print_section "Checking out to the specified branch..."
 git fetch
-git checkout $branch
+git checkout "$branch"
 
 # git pull
 print_section "Pulling the latest changes from the repository..."
