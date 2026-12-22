@@ -21,9 +21,50 @@ def forecast_text(client: McpClient, latitude: float, longitude: float, max_byte
             {"latitude": latitude, "longitude": longitude, "max_bytes": max_bytes},
         )
     except McpError as e:
-        logging.error(f"Error getting the weather brief: {e}")
+        logging.warning(f"Could not get the weather brief: {e}")
         return None
     return data.get("text") or None
+
+
+class ForecastSchedule:
+    """When the routine forecast is due: every `interval`, and sooner again after one that failed.
+
+    Only a forecast that was sent starts the next interval. One that failed is tried again after `retry`, so a
+    single timeout does not cost the mesh six hours without a forecast. A failure is a warning until
+    `failures_before_error` tries in a row have failed.
+    """
+
+    def __init__(
+        self,
+        last_sent: datetime,
+        interval: timedelta = timedelta(hours=6),
+        retry: timedelta = timedelta(minutes=10),
+        failures_before_error: int = 3,
+    ):
+        self.last_sent = last_sent
+        self.interval = interval
+        self.retry = retry
+        self.failures_before_error = failures_before_error
+        self.failures = 0
+        self.last_try: Optional[datetime] = None
+
+    def send_if_due(self, send: Callable[[], bool], now: Optional[datetime] = None) -> bool:
+        """Calls `send` when a forecast is due. `send` says whether it sent one; so does this."""
+        now = now or datetime.now(timezone.utc)
+        if now - self.last_sent < self.interval:
+            return False
+        if self.failures and self.last_try and now - self.last_try < self.retry:
+            return False
+        self.last_try = now
+        if send():
+            self.last_sent = now
+            self.failures = 0
+            return True
+        self.failures += 1
+        level = logging.ERROR if self.failures >= self.failures_before_error else logging.WARNING
+        minutes = int(self.retry.total_seconds() // 60)
+        logging.log(level, f"Weather forecast not sent ({self.failures} tries in a row), next try in {minutes} minutes")
+        return False
 
 
 def format_alert(prefix: str, alert: Dict[str, Any]) -> str:
@@ -100,7 +141,8 @@ class NewsWatcher:
     """Broadcasts items the news server first saw since the last check.
 
     The server marks items that were there when it first read a source as old news, so a new source or a fresh
-    install never floods the channel. A failed check keeps its start time, so nothing is lost.
+    install never floods the channel. A failed check keeps its start time, so nothing is lost. It is a warning until
+    `failures_before_error` checks in a row have failed.
     """
 
     def __init__(
@@ -110,8 +152,11 @@ class NewsWatcher:
         topics: Optional[List[str]] = None,
         limit: int = 10,
         now: Optional[datetime] = None,
+        failures_before_error: int = 3,
     ):
         self.client = client
+        self.failures_before_error = failures_before_error
+        self.failures = 0
         self.interval = interval
         self.topics = topics or []
         self.limit = limit
@@ -132,12 +177,17 @@ class NewsWatcher:
             try:
                 data = self.client.call("news_latest", args)
             except McpError as e:
-                logging.error(f"Error checking the news: {e}")
+                self.failures += 1
+                if self.failures >= self.failures_before_error:
+                    logging.error(f"Error checking the news ({self.failures} checks in a row): {e}")
+                else:
+                    logging.warning(f"News check failed, will retry: {e}")
                 return sent
             for item in reversed(data.get("items", [])):
                 send(format_item(item))
                 sent += 1
             checked_at = data.get("checkedAt") or checked_at
+        self.failures = 0
         # The server's own clock: an item it stamps while answering is after `now` here, and must not come back.
         self.since = _parse_time(checked_at) or now
         return sent

@@ -46,12 +46,12 @@ active_health_alerts = {}
 last_routine_sitrep_date = None
 last_trace_time = defaultdict(lambda: datetime.min)  # Track last trace time for each node
 # Take the modulo 6 of the current hour to find how many hours back to set initial time
-last_forecast_sent_time = datetime.now(timezone.utc) - timedelta(
+forecast_schedule = local_services.ForecastSchedule(last_sent=datetime.now(timezone.utc) - timedelta(
     hours=datetime.now(timezone.utc).hour % 6, 
     minutes=datetime.now(timezone.utc).minute, 
     seconds=datetime.now(timezone.utc).second, 
     microseconds=datetime.now(timezone.utc).microsecond
-)  # Initialize last forecast sent time to delay the first forecast
+))  # As if the last one went out at 00, 06, 12 or 18 UTC, to delay the first forecast
 trace_interval = timedelta(hours=6)  # Minimum interval between traces
 # Log File is a dated file on startup
 log_filename = f"/data/mesh_monitor_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log"
@@ -1218,9 +1218,11 @@ def cmd_forecast(interface, args, channel, reply_to, from_id, reply):
     for node in (from_node, local_node):
         position = node.get('position', {})
         if 'latitude' in position and 'longitude' in position:
-            send_weather_forecast(interface, position['latitude'], position['longitude'],
-                                  from_node['user']['shortName'], from_node['user']['longName'], channel)
-            sitrep.log_message_sent("weather-forecast-requested")
+            if send_weather_forecast(interface, position['latitude'], position['longitude'],
+                                     from_node['user']['shortName'], from_node['user']['longName'], channel):
+                sitrep.log_message_sent("weather-forecast-requested")
+            else:
+                reply("No forecast: the weather service is not available right now. Try again in a few minutes.")
             return
     reply("No forecast: neither your node nor mine has a position. Turn on position sharing and try again.")
     send_message(interface, f"Forecast request from {from_node['user']['shortName']} failed: no position for either node.", admin_channel_number, "^all")
@@ -1535,8 +1537,9 @@ def send_weather_forecast_if_needed(interface, channel):
         node_long_name (str): The long name of the node to send the forecast to.
         channel (int): The channel to send the message to.
     """
-    global last_forecast_sent_time
-    
+    if weather_client is None:
+        return
+
     # Get local node's position for weather forecast
     local_node_info = interface.getMyNodeInfo()
     if not local_node_info or 'position' not in local_node_info or 'latitude' not in local_node_info['position'] or 'longitude' not in local_node_info['position']:
@@ -1546,22 +1549,17 @@ def send_weather_forecast_if_needed(interface, channel):
     wx_lon = local_node_info['position']['longitude']
     node_short_name = local_node_info['user']['shortName']
     node_long_name = local_node_info['user']['longName']
-    # Check if we have already sent a forecast recently
-    now = datetime.now(timezone.utc)
-    if now - last_forecast_sent_time < timedelta(minutes=360): # 6 hours
-        #logging.info("Weather forecast already sent recently, skipping.")
-        return
-    
-    # Update last forecast sent time
-    last_forecast_sent_time = now
-    
-    # Send the weather forecast
-    logging.info(f"Sending weather forecast for {node_short_name} ({node_long_name}) at {wx_lat}, {wx_lon}")
-    try:
-        send_weather_forecast(interface, wx_lat, wx_lon, node_short_name, node_long_name, channel)
+
+    def send():
+        logging.info(f"Sending weather forecast for {node_short_name} ({node_long_name}) at {wx_lat}, {wx_lon}")
+        try:
+            return send_weather_forecast(interface, wx_lat, wx_lon, node_short_name, node_long_name, channel)
+        except Exception as e:
+            logging.error(f"Error sending weather forecast: {e}")
+            return False
+
+    if forecast_schedule.send_if_due(send):
         logging.info("Weather forecast sent successfully.")
-    except Exception as e:
-        logging.error(f"Error sending weather forecast: {e}")
     
 def send_weather_forecast(interface, latitude, longitude, node_short_name, node_long_name, channel):
     """
@@ -1574,16 +1572,19 @@ def send_weather_forecast(interface, latitude, longitude, node_short_name, node_
         node_short_name (str): The short name of the node to send the forecast to.
         node_long_name (str): The long name of the node to send the forecast to.
         channel (int): The channel to send the message to.
+
+    Returns:
+        bool: Whether a forecast was sent. The reason for a failure is already logged.
     """
     if weather_client is None:
         logging.info("Weather is off: WEATHER_MCP_URL and WEATHER_MCP_KEY are not set")
-        return
+        return False
     # One mesh packet: 200 bytes, less the "SHRT: " in front.
     forecast_text = local_services.forecast_text(weather_client, latitude, longitude, max_bytes=190)
     if not forecast_text:
-        logging.error("No forecast data available.")
-        return
+        return False
     send_message(interface, f"{node_short_name}: {forecast_text}", channel, "^all")
+    return True
 
 def send_weather_alerts_if_needed(interface, channel):
     """
@@ -1714,7 +1715,7 @@ while True:
             Public Key: {node_info['user'].get('publicKey', 'none')}\n \
             Main Loop Interval: {main_loop_interval}s\n      \
             Heartbeat Counter: {heartbeat_counter}\n      \
-            Last Weather Forecast Sent: {last_forecast_sent_time}\n      \
+            Last Weather Forecast Sent: {forecast_schedule.last_sent}\n      \
         **************************************************************\n    \
         **************************************************************\n\n ")
 
