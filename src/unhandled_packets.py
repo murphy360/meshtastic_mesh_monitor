@@ -20,8 +20,19 @@ HANDLED_PORTNUMS = frozenset(
         "NODEINFO_APP",
         "ROUTING_APP",
         "RANGE_TEST_APP",
+        "NODE_STATUS_APP",
     }
 )
+
+
+def is_own_admin_packet(packet: Dict[str, Any]) -> bool:
+    """True for a node's admin message to itself: MeshMonitor managing the radio the bot is connected to.
+
+    The bot normally skips its own node's packets by node number. After meshtasticd comes back with a new node number
+    the bot does not know the new one yet, so these would look like a stranger's. An admin message from one node to
+    another is still reported.
+    """
+    return packet["decoded"]["portnum"] == "ADMIN_APP" and packet["from"] == packet.get("to")
 
 
 class UnhandledPacketReporter:

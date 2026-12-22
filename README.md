@@ -147,6 +147,10 @@ What the bot sends, all on the admin channel:
   already there when the server first read a source are old news and are never sent. A check that fails loses
   nothing: the next one covers the same time.
 
+**Node status**: some nodes send a short status text that their owner sets. The bot keeps the latest one for each node.
+The admin channel hears about a status when it is new, changed or cleared, not each time the node repeats it. Send
+`nodestatus <node>` to see it again.
+
 ## Docker Configuration
 
 ### Environment Variables
@@ -210,6 +214,7 @@ bot (checked every minute; open conversations start over).
 | `requesttelemetry <node>` | admin | Ask a node for device metrics |
 | `tracenode <node>` | admin | Traceroute (one every 30s) |
 | `setaircraft` / `removeaircraft <node>` | admin | Mark or unmark a node as an aircraft |
+| `nodestatus <node>` | admin | The latest status text a node sent, and when |
 | `sendnodeinfo` | admin | Broadcast the monitor's node info |
 | `sendposition <node>` | admin | Send the monitor's position to a node |
 

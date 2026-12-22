@@ -15,6 +15,7 @@ class SQLiteHelper:
         self.create_table("weather_report_database", "key INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT, short_report TEXT, long_report TEXT")
         self.create_table("traceroute_database", "key INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT, originator_node TEXT, destination_node TEXT, route_to TEXT, route_back TEXT, snr_to TEXT, snr_back TEXT, hop_count INTEGER")
         self.create_table("node_connections", "key INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT, node1 TEXT, node2 TEXT, connection_type TEXT, snr REAL, last_seen TEXT, hop_count INTEGER") 
+        self.create_table("node_status", "num INTEGER PRIMARY KEY, status TEXT, received_at TEXT")
 
 
     def connect(self):
@@ -622,6 +623,30 @@ class SQLiteHelper:
                 'average_snr': 0,
                 'last_activity': None
             }
+
+    def set_node_status(self, node_num, status, received_at):
+        """
+        Keep a node's latest status text.
+
+        Returns:
+            str: The status it replaces, "" if there was none.
+        """
+        previous = self.get_node_status(node_num)
+        self.conn.execute(
+            "INSERT OR REPLACE INTO node_status (num, status, received_at) VALUES (?, ?, ?)",
+            (node_num, status, received_at),
+        )
+        self.conn.commit()
+        return previous[0] if previous else ""
+
+    def get_node_status(self, node_num):
+        """
+        Get a node's latest status text.
+
+        Returns:
+            tuple: (status, received_at), or None if the node never sent one.
+        """
+        return self.conn.execute("SELECT status, received_at FROM node_status WHERE num = ?", (node_num,)).fetchone()
 
     def close(self):
         """
