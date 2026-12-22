@@ -2,6 +2,8 @@ import datetime
 import sqlite3
 import logging
 
+import node_lookup
+
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
 
@@ -122,6 +124,12 @@ class SQLiteHelper:
         now = datetime.datetime.now()
         log_string = ""
 
+        # The radio can forget a name (a reset node list, for example). Keep the one we know.
+        if result and not node_lookup.has_name(node):
+            shortname, longname, hwModel = self.conn.execute(
+                "SELECT shortname, longname, hwModel FROM node_database WHERE id = ?", (node_id,)
+            ).fetchone()
+
         # Check if node shortname or longname has changed
         if result:
             existing_shortname = result[3]
@@ -154,7 +162,7 @@ class SQLiteHelper:
     
     def is_new_node(self, node):
         """
-        Check if a node is new (not present in the database).
+        Check if a node is new: not in the database, or there without a name because it had not sent one yet.
 
         Args:
             node (dict): The node data.
@@ -162,14 +170,13 @@ class SQLiteHelper:
         Returns:
             bool: True if the node is new, False otherwise.
         """
-        query = "SELECT * FROM node_database WHERE id = ?"
-        cursor = self.conn.execute(query, (node["user"]["id"],))
-        result = cursor.fetchone()
-        if result:
+        node_id = node["user"]["id"]
+        query = "SELECT shortname, longname, hwModel FROM node_database WHERE id = ?"
+        result = self.conn.execute(query, (node_id,)).fetchone()
+        if result and node_lookup.is_learned_name(node_id, *result):
             return False
-        else:
-            logging.info(f"Node {node['user']['id']} is new and will be added to the database")
-            return True
+        logging.info(f"Node {node_id} is new")
+        return True
     
     def is_name_change(self, node):
         """

@@ -73,7 +73,8 @@ is turned on for the source, so the monitor can't change radio settings through 
 Set radio settings in MeshMonitor, or with the Meshtastic CLI against port 4403.
 
 The monitor reconnects on its own, with backoff, if MeshMonitor or meshtasticd
-restarts or the connection drops.
+restarts or the connection drops. A drop is a warning in the daily log review. If the
+monitor can't connect for 15 minutes, that is an error.
 
 ### Raspberry Pi + LoRa HAT
 
