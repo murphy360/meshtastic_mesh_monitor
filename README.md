@@ -345,6 +345,8 @@ The monitor is designed for extensibility:
 ### Log Analysis
 
 Key log messages to monitor:
+- `Unhandled Portnum`: a node sent a Meshtastic packet type the bot has no handler for. Nothing is broken. Every such
+  packet is logged, and the admin channel gets one message a day for each packet type from each node.
 - `WEATHER_MCP_URL or WEATHER_MCP_KEY is not set: weather is off` (and the same for news)
 - `Error checking for weather alerts` / `Error checking the news`
 
