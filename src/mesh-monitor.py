@@ -17,7 +17,7 @@ from gemini_interface import GeminiInterface
 import local_services
 from mcp_client import client_from_env
 import unhandled_packets
-from radio_connection import RadioConnectionConfig, connect_with_retry
+from radio_connection import RadioConnectionConfig, connect_with_retry, failure_level, is_connected
 import bot_commands
 from message_utils import chunk_message
 import log_review
@@ -36,7 +36,6 @@ sitrep = ""
 location = ""
 radio_config = RadioConnectionConfig()  # meshtasticd TCP API by default, see radio_connection.py
 main_loop_interval = 60  # seconds between main loop iterations
-connection_lost = False  # Set by onDisconnect so the main loop reconnects
 short_name = 'Monitor'  # Overwritten in onConnection
 long_name = 'Mesh Monitor'  # Overwritten in onConnection
 db_helper = SQLiteHelper("/data/mesh_monitor.db")  # Instantiate the SQLiteHelper class
@@ -95,8 +94,7 @@ def onConnection(interface, topic=pub.AUTO_TOPIC):
 
     """
     logging.info("Connection established")
-    global localNode, location, short_name, long_name, sitrep, initial_connect, connection_lost
-    connection_lost = False
+    global localNode, location, short_name, long_name, sitrep, initial_connect
     localNode = interface.getNode('^local')
     node_info = interface.getMyNodeInfo()
     short_name = lookup_short_name(interface, localNode.nodeNum)
@@ -131,14 +129,12 @@ def onDisconnect(interface):
     """
     Handle the event when the connection to the Meshtastic device is lost.
 
-    This runs on the interface's reader thread, so it only flags the loss.
-    The main loop closes the interface and reconnects.
+    This runs on the interface's reader thread, so it only logs the loss.
+    The main loop notices it, closes the interface and reconnects.
 
     Args:
         interface: The interface object representing the connection.
     """
-    global connection_lost
-    connection_lost = True
     logging.warning(f"\n\n \
             **************************************************************\n \
                 Disconnected from {radio_config.describe()}\n \
@@ -796,10 +792,10 @@ def onReceive(packet, interface):
             log_message += f" - Hops Away: {node['hopsAway']}"
         
 
-        # Check if the node is already in the database
-        new_node = db_helper.is_new_node(node)
-              
-        if new_node:
+        # A node that has not sent its name yet is greeted once it has
+        if not node_lookup.has_name(node):
+            log_message += " - No name yet"
+        elif db_helper.is_new_node(node):
             send_node_info(interface)
             log_message += f" - New Node Detected"
             private_message = f"Welcome to the mesh, {node_short_name}! I'm {long_name} ({short_name}), the automated station here. Send 'help' for commands or DM me to chat."
@@ -1410,7 +1406,7 @@ def send_trace_route(interface, node_num, channel, hop_limit=1, reply_to="^all")
             logging.info(f"Traceroute completed {node_num} on channel {channel} with hop limit {hop_limit}")
 
     except Exception as e:
-        logging.error(f"Error sending traceroute request: {e}")
+        logging.log(failure_level(e), f"Error sending traceroute request: {e}")
         if "Timed out waiting for traceroute" in str(e):
             send_message(interface, f"Trace to {short_name} timed out", channel, reply_to)
         else:
@@ -1434,7 +1430,7 @@ def send_message(interface, message, channel, to_id):
         try:
             interface.sendText(chunk, channelIndex=channel, destinationId=to_id)
         except Exception as e:
-            logging.error(f"Error sending message: {e}")
+            logging.log(failure_level(e), f"Error sending message: {e}")
             return
         if len(chunks) > 1:
             time.sleep(1)  # Keep the parts in order and give the mesh a moment
@@ -1498,7 +1494,7 @@ def send_telemetry_request(interface, node_num):
         interface.sendTelemetry(node_num, want_response=True, channel=public_channel_number)
         logging.info(f"Telemetry request sent to node {node_num}")
     except Exception as e:
-        logging.error(f"Error sending telemetry request: {e}")
+        logging.log(failure_level(e), f"Error sending telemetry request: {e}")
 
 def send_position_request(interface, node_num):
     """
@@ -1516,7 +1512,7 @@ def send_position_request(interface, node_num):
             channelIndex = public_channel_number
         )
     except Exception as e:
-        logging.error(f"Error sending position request: {e}")
+        logging.log(failure_level(e), f"Error sending position request: {e}")
         #send_message(interface, f"Error sending position request to node {node_num}: {e}", admin_channel_number, "^all")
 
 
@@ -1556,7 +1552,7 @@ def send_node_info(interface):
         logging.info("Node info broadcast on the public channel")
         return True
     except Exception as e:
-        logging.error(f"Error broadcasting node info: {e}")
+        logging.log(failure_level(e), f"Error broadcasting node info: {e}")
         return False
 
 def send_weather_forecast_if_needed(interface, channel):
@@ -1691,19 +1687,22 @@ def close_interface(iface):
 logging.info(f"Radio connection: {radio_config.describe()}")
 
 while True:
-    if connection_lost and interface is not None:
+    if interface is not None and not is_connected(interface):
         logging.warning("Connection to the radio was lost, reconnecting")
         close_interface(interface)
         interface = None
 
     if interface is None:
-        connection_lost = False
         heartbeat_counter = 0
         interface = connect_with_retry(radio_config)
 
     try:
         
         node_info = interface.getMyNodeInfo()
+        if not node_info:
+            # The library reconnected by itself and is still reading the node list. Raises if that takes too long.
+            interface.waitForConfig()
+            node_info = interface.getMyNodeInfo()
 
         # Increment heartbeat counter
         interface.sendHeartbeat()
@@ -1755,7 +1754,7 @@ while True:
         **************************************************************\n\n ")
 
     except Exception as e:
-        logging.error(f"Error in main loop: {e} - Trying to clean up and reconnect")
+        logging.log(failure_level(e), f"Error in main loop: {e} - Trying to clean up and reconnect")
         
         close_interface(interface)
         interface = None
@@ -1764,7 +1763,7 @@ while True:
 
     # Sleep in short steps so a lost connection is noticed quickly
     for _ in range(main_loop_interval):
-        if connection_lost:
+        if not is_connected(interface):
             break
         time.sleep(1)
 interface.close()

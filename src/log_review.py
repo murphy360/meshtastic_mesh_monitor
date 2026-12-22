@@ -25,6 +25,14 @@ from datetime import datetime, timedelta, timezone
 
 _NUMBERS = re.compile(r"![0-9a-f]{8}|0x[0-9a-f]+|\d[\d.:,-]*", re.IGNORECASE)
 
+# Lines the meshtastic library logs as errors when the radio connection drops. The bot reconnects by itself, so they
+# count as warnings. An outage that lasts is an error from radio_connection.py.
+_LIBRARY_DROP_MESSAGES = ("Unexpected OSError, terminating meshtastic reader", "Socket send error, reconnecting")
+
+
+def is_routine_drop(record) -> bool:
+    return record.name.startswith("meshtastic") and str(record.msg).startswith(_LIBRARY_DROP_MESSAGES)
+
 
 def signature(message: str) -> str:
     """Group key for a log message: numbers, node IDs and times blanked out."""
@@ -53,7 +61,8 @@ class ErrorCollector(logging.Handler):
         # Line numbers stay out of the key, so a redeploy doesn't make every error look new
         key = f"{record.filename} {signature(message)}"
         with self._lock_counts:
-            bucket = self.errors if record.levelno >= logging.ERROR else self.warnings
+            is_error = record.levelno >= logging.ERROR and not is_routine_drop(record)
+            bucket = self.errors if is_error else self.warnings
             bucket[key] += 1
             self.examples.setdefault(key, f"{record.filename}:{record.lineno} {message.strip()[:300]}")
 

@@ -25,3 +25,20 @@ def short_name(interface: Any, node_num: Any, default: str = "Unknown") -> str:
 
 def long_name(interface: Any, node_num: Any, default: str = "Unknown") -> str:
     return _user_field(interface, node_num, "longName", default)
+
+
+def is_learned_name(node_id: str, short: Optional[str], long: Optional[str], hw_model: Optional[str]) -> bool:
+    """False for blank names, and for the placeholders the meshtastic library gives a node it has no NodeInfo for.
+
+    New firmware uses the same default names, but a node that has introduced itself also has a hardware model.
+    """
+    if not short or not long:
+        return False
+    is_placeholder = short == node_id[-4:] and long == f"Meshtastic {node_id[-4:]}"
+    return not is_placeholder or hw_model not in (None, "", "UNSET")
+
+
+def has_name(node: Dict[str, Any]) -> bool:
+    """True once the node has told the mesh its name."""
+    user = node.get("user") or {}
+    return is_learned_name(user.get("id", ""), user.get("shortName"), user.get("longName"), user.get("hwModel"))

@@ -26,6 +26,7 @@ import socket
 import time
 
 DEFAULT_TCP_PORT = 4404  # MeshMonitor Virtual Node
+OUTAGE_ERROR_SECONDS = 15 * 60  # Being unable to connect for this long is logged as an error
 
 
 class RadioConnectionConfig:
@@ -56,24 +57,40 @@ def tcp_port_open(host, port, timeout=3.0):
 def open_interface(config):
     """Open one interface to the radio. Raises on failure."""
     if config.connection_type == "serial":
-        import meshtastic.serial_interface
-        return meshtastic.serial_interface.SerialInterface(devPath=config.serial_port)
+        from radio_interface import SerialInterface
+        return SerialInterface(devPath=config.serial_port)
 
-    import meshtastic.tcp_interface
+    from radio_interface import TCPInterface
     # Check the port first: TCPInterface otherwise blocks for a long time when
     # meshtasticd is still starting or the HAT failed to initialise.
     if not tcp_port_open(config.host, config.port):
         raise ConnectionError(f"Nothing listening on {config.host}:{config.port} (is MeshMonitor's Virtual Node, or meshtasticd, running?)")
-    return meshtastic.tcp_interface.TCPInterface(hostname=config.host, portNumber=config.port)
+    return TCPInterface(hostname=config.host, portNumber=config.port)
+
+
+def is_connected(interface):
+    """False once the library has given up on the connection, so the main loop must open a new one."""
+    return interface.isConnected.is_set()
+
+
+def failure_level(error):
+    """
+    The log level for a failed send. A dropped connection is a warning, because
+    the main loop reconnects. The daily log review only files errors.
+    """
+    return logging.WARNING if isinstance(error, (ConnectionError, TimeoutError)) else logging.ERROR
 
 
 def connect_with_retry(config, initial_delay=5, max_delay=60):
     """
     Keep trying to open an interface until one succeeds, backing off between
-    attempts up to max_delay seconds.
+    attempts up to max_delay seconds. An outage of OUTAGE_ERROR_SECONDS is
+    logged as one error, so the daily log review files it.
     """
     delay = initial_delay
     attempt = 1
+    started = time.monotonic()
+    outage_reported = False
     while True:
         logging.info(f"Connecting to {config.describe()} (attempt {attempt})")
         try:
@@ -84,6 +101,9 @@ def connect_with_retry(config, initial_delay=5, max_delay=60):
             # It keeps retrying, so a failed attempt is a warning. The daily log
             # review only files errors.
             logging.warning(f"Could not connect to {config.describe()}: {e}. Retrying in {delay}s")
+            if not outage_reported and time.monotonic() - started >= OUTAGE_ERROR_SECONDS:
+                outage_reported = True
+                logging.error(f"No radio connection for {OUTAGE_ERROR_SECONDS // 60} minutes, still retrying: {config.describe()}")
         time.sleep(delay)
         delay = min(delay * 2, max_delay)
         attempt += 1
