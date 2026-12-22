@@ -139,10 +139,12 @@ the bot the key.
 What the bot sends, all on the admin channel:
 
 - **Forecast**: one line every 6 hours for the bot's own node, and on the `forecast` command for the asker's node.
+  A 6-hour forecast that fails is tried again every 10 minutes until it is sent.
 - **Alerts**: checked every minute. A new or updated NWS alert is sent word for word; an alert that goes away
   gets an "ended" line.
 - **News**: every check, each item the news server first saw since the last check, with its link. Items that were
-  already there when the server first read a source are old news and are never sent.
+  already there when the server first read a source are old news and are never sent. A check that fails loses
+  nothing: the next one covers the same time.
 
 ## Docker Configuration
 
@@ -347,6 +349,8 @@ The monitor is designed for extensibility:
 Key log messages to monitor:
 - `Unhandled Portnum`: a node sent a Meshtastic packet type the bot has no handler for. Nothing is broken. Every such
   packet is logged, and the admin channel gets one message a day for each packet type from each node.
+- `Weather forecast not sent (N tries in a row)` / `News check failed, will retry`: the weather or news server did not
+  answer. A warning at first, and an error from the third failure in a row.
 - `WEATHER_MCP_URL or WEATHER_MCP_KEY is not set: weather is off` (and the same for news)
 - `Error checking for weather alerts` / `Error checking the news`
 

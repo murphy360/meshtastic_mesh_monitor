@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from local_services import AlertWatcher, NewsWatcher, format_item, forecast_text, topics_from_env
+from local_services import AlertWatcher, ForecastSchedule, NewsWatcher, format_item, forecast_text, topics_from_env
 from mcp_client import McpClient, McpError, client_from_env
 
 T0 = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -95,6 +95,33 @@ def test_forecast_text_or_none():
     assert forecast_text(client(s), 1.0, 2.0) is None
 
 
+def test_a_failed_forecast_is_retried_soon_and_a_sent_one_waits_the_interval():
+    # Issues #53 and #54: one timeout used to skip the forecast for six hours.
+    results = [False, True, True]
+    tries = []
+
+    def send():
+        tries.append(1)
+        return results[len(tries) - 1]
+
+    schedule = ForecastSchedule(last_sent=T0 - timedelta(hours=6))
+    assert schedule.send_if_due(send, now=T0) is False
+    assert schedule.send_if_due(send, now=T0 + timedelta(minutes=5)) is False
+    assert len(tries) == 1
+    assert schedule.send_if_due(send, now=T0 + timedelta(minutes=10)) is True
+    assert schedule.send_if_due(send, now=T0 + timedelta(hours=6)) is False
+    assert len(tries) == 2
+    assert schedule.send_if_due(send, now=T0 + timedelta(hours=6, minutes=10)) is True
+
+
+def test_a_failed_forecast_is_an_error_only_when_it_keeps_failing(caplog):
+    caplog.set_level("WARNING")
+    schedule = ForecastSchedule(last_sent=T0 - timedelta(hours=6))
+    for n in range(3):
+        schedule.send_if_due(lambda: False, now=T0 + timedelta(minutes=10 * n))
+    assert [r.levelname for r in caplog.records] == ["WARNING", "WARNING", "ERROR"]
+
+
 def test_alerts_new_updated_and_ended():
     s = FakeServer()
     w = AlertWatcher(client(s))
@@ -178,3 +205,22 @@ def test_news_by_topic():
 def test_event_items_say_when():
     text = format_item(item("Council Meeting", event={"dates": "January 8, 2030", "times": "7:00 PM", "location": "Hall"}))
     assert text == "📰 Exampletown news: Council Meeting\nJanuary 8, 2030, 7:00 PM\nhttps://town.example/Council Meeting"
+
+
+def test_news_one_failed_check_is_a_warning_and_a_lasting_outage_an_error(caplog):
+    # Issue #56: a DNS hiccup loses nothing, because the next check covers the same time.
+    s = FakeServer()
+    w = NewsWatcher(client(s), interval=timedelta(minutes=15), now=T0)
+    caplog.set_level("WARNING")
+    s.fail = "down"
+    for n in range(3):
+        w.check_if_due(lambda t: None, now=T0 + timedelta(minutes=15 * n))
+    assert [r.levelname for r in caplog.records] == ["WARNING", "WARNING", "ERROR"]
+
+    caplog.clear()
+    s.fail = None
+    s.data["news_latest"] = {"items": []}
+    w.check_if_due(lambda t: None, now=T0 + timedelta(hours=1))
+    s.fail = "down"
+    w.check_if_due(lambda t: None, now=T0 + timedelta(hours=2))
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
