@@ -3,6 +3,8 @@ import time
 import logging
 import json
 
+from message_utils import chunk_message, max_bytes_from_env, send_packets
+
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
 
@@ -539,7 +541,7 @@ class SITREP:
     def send_report(self, interface, channelId, to_id):
         for line in self.lines:
             logging.info(f"Sending SITREP: {line}")
-            interface.sendText(f"{line}", channelIndex=channelId, destinationId=to_id)
+            send_packets(interface, chunk_message(line, max_bytes_from_env()), channelId, to_id)
             time.sleep(5) # sleep for 5 seconds between each line
     
     def write_node_info_to_file(node_info, file_path):

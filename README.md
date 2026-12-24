@@ -112,6 +112,11 @@ Example: the Waveshare SX1262 LoRa/GNSS HAT uses `lora-waveshare-sxxx.yaml`, plu
 `gps-ttyS0.yaml` for its GPS (enable the UART with `sudo raspi-config nonint do_serial_hw 0`
 and disable the serial console with `sudo raspi-config nonint do_serial_cons 1`).
 
+**The Waveshare SX1262 HAT can lose long messages.** Meshtastic
+[does not recommend it](https://meshtastic.org/docs/meshtasticd/hardware/) for that reason. If short messages from the
+bot arrive and long ones don't, lower `MESSAGE_MAX_BYTES`. The bot then sends more, shorter packets. That uses more
+airtime, and it does not help messages typed in MeshMonitor. The lasting fix is another radio.
+
 If meshtasticd is installed natively (`apt install meshtasticd`) instead of in Docker,
 copy the presets into `/etc/meshtasticd/config.d/` and remove the `meshtasticd` service
 from the compose file; MeshMonitor still finds it on `127.0.0.1:4403`.
@@ -231,13 +236,14 @@ ignored.
 
 **Flood control**: each node gets at most one reply per `BOT_COOLDOWN_SECONDS`
 (default 30). Admins are not throttled. Long replies are split on word
-boundaries into numbered packets of at most 200 bytes.
+boundaries into numbered packets of at most `MESSAGE_MAX_BYTES`.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `BOT_ADMIN_NODES` | none | Comma separated admin node IDs (`!a1b2c3d4` or decimal) |
 | `BOT_COOLDOWN_SECONDS` | `30` | Minimum time between replies to one node |
 | `BOT_DISABLED_COMMANDS` | none | Commands to turn off, e.g. `ping` if MeshMonitor answers it |
+| `MESSAGE_MAX_BYTES` | `200` | Longest packet the bot sends, 40 to 200 bytes. Lower it when long messages go missing |
 | `GEMINI_API_KEY` | none | [Google AI Studio](https://aistudio.google.com/) key. Without it the bot still runs; DMs get a fixed reply and messages go out as written |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model. Change it here when Google [retires a model](https://ai.google.dev/gemini-api/docs/deprecations) |
 | `GEMINI_MAX_OUTPUT_TOKENS` | `256` | Token cap per reply |

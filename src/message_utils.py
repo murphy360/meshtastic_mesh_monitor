@@ -6,9 +6,33 @@ firmware), and the limit is in UTF-8 bytes, not characters: an emoji is four
 bytes. Parts are split on word boundaries where possible and numbered "(1/3) ".
 """
 
+import logging
+import os
 import time
 
 DEFAULT_MAX_BYTES = 200  # Leaves headroom under the 233-byte payload limit
+MIN_MAX_BYTES = 40  # Less than this and the "(1/9) " prefixes eat the airtime
+
+
+def max_bytes_from_env(env=None):
+    """
+    The largest packet to send, from MESSAGE_MAX_BYTES, kept between MIN_MAX_BYTES and DEFAULT_MAX_BYTES.
+
+    Some radios garble long packets, so the owner can ask for shorter ones.
+    """
+    env = os.environ if env is None else env
+    value = (env.get("MESSAGE_MAX_BYTES") or "").strip()
+    if not value:
+        return DEFAULT_MAX_BYTES
+    try:
+        wanted = int(value)
+    except ValueError:
+        logging.warning(f"MESSAGE_MAX_BYTES is not a whole number, using {DEFAULT_MAX_BYTES}")
+        return DEFAULT_MAX_BYTES
+    limit = min(max(wanted, MIN_MAX_BYTES), DEFAULT_MAX_BYTES)
+    if limit != wanted:
+        logging.warning(f"MESSAGE_MAX_BYTES must be {MIN_MAX_BYTES} to {DEFAULT_MAX_BYTES}, using {limit}")
+    return limit
 
 
 def utf8_len(text):
@@ -76,7 +100,7 @@ def chunk_message(text, max_bytes=DEFAULT_MAX_BYTES):
         reserve = needed
 
 
-def send_packets(interface, chunks, channel, to_id, reliable=False, pause=1.0):
+def send_packets(interface, chunks, channel, to_id, reliable=False, pause=3.0):
     """
     Hand each packet to the radio, in order. Raises what the radio library raises.
 
@@ -87,4 +111,4 @@ def send_packets(interface, chunks, channel, to_id, reliable=False, pause=1.0):
     for chunk in chunks:
         interface.sendText(chunk, channelIndex=channel, destinationId=to_id, wantAck=reliable)
         if len(chunks) > 1:
-            time.sleep(pause)  # Keep the parts in order and give the mesh a moment
+            time.sleep(pause)  # Let a neighbour relay this part before the next one goes out

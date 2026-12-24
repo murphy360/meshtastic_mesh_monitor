@@ -19,7 +19,7 @@ from mcp_client import client_from_env
 import unhandled_packets
 from radio_connection import RadioConnectionConfig, connect_with_retry, failure_level, is_connected
 import bot_commands
-from message_utils import chunk_message, send_packets
+from message_utils import chunk_message, max_bytes_from_env, send_packets
 import log_review
 import node_lookup
 import node_status
@@ -65,6 +65,7 @@ gemini_interface = GeminiInterface()
 # Bot commands, admin list and per-node cooldown, see bot_commands.py
 bot_config = bot_commands.BotConfig.from_env(public_channel=public_channel_number, admin_channel=admin_channel_number)
 command_parser = bot_commands.CommandParser(disabled=bot_config.disabled_commands)
+message_max_bytes = max_bytes_from_env()  # Longest packet to send, see message_utils.py
 bot_cooldown = bot_commands.Cooldown(bot_config.cooldown_seconds)
 unhandled_reporter = unhandled_packets.UnhandledPacketReporter()  # Limits "Unhandled Portnum" admin messages
 
@@ -1420,7 +1421,7 @@ def send_message(interface, message, channel, to_id, reliable=False):
     Returns:
         bool: True when every packet was handed to the radio, False when one failed.
     """
-    chunks = chunk_message(message)
+    chunks = chunk_message(message, message_max_bytes)
     if len(chunks) > 1:
         logging.info(f"Message is {len(message.encode('utf-8'))} bytes, sending as {len(chunks)} packets")
     try:
@@ -1604,7 +1605,7 @@ def send_weather_forecast(interface, latitude, longitude, node_short_name, node_
     if weather_client is None:
         logging.info("Weather is off: WEATHER_MCP_URL and WEATHER_MCP_KEY are not set")
         return False
-    # One mesh packet: 200 bytes, less the "SHRT: " in front.
+    # At most 200 bytes, less the "SHRT: " in front.
     forecast_text = local_services.forecast_text(weather_client, latitude, longitude, max_bytes=190)
     if not forecast_text:
         return False
