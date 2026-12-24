@@ -25,6 +25,9 @@ from datetime import datetime, timedelta, timezone
 
 _NUMBERS = re.compile(r"![0-9a-f]{8}|0x[0-9a-f]+|\d[\d.:,-]*", re.IGNORECASE)
 
+# A latitude or longitude in a message or URL: four or more decimals
+_COORDINATE = re.compile(r"-?\d{1,3}\.\d{4,}")
+
 # Lines the meshtastic library logs as errors when the radio connection drops. The bot reconnects by itself, so they
 # count as warnings. An outage that lasts is an error from radio_connection.py.
 _LIBRARY_DROP_MESSAGES = ("Unexpected OSError, terminating meshtastic reader", "Socket send error, reconnecting")
@@ -38,6 +41,11 @@ def signature(message: str) -> str:
     """Group key for a log message: numbers, node IDs and times blanked out."""
     first_line = message.strip().splitlines()[0] if message.strip() else ""
     return _NUMBERS.sub("#", first_line)[:160]
+
+
+def hide_positions(text: str) -> str:
+    """Blanks coordinates. The issues can be public, and a node's position is often someone's home."""
+    return _COORDINATE.sub("#", text)
 
 
 class ErrorCollector(logging.Handler):
@@ -200,7 +208,7 @@ class GitHubIssueFiler:
                 page += 1
             for key, count in errors.most_common():
                 title = self.title_for(key)
-                line = f"{day}: {count}x on {bot_name}\n\nExample:\n```\n{examples.get(key, '')}\n```"
+                line = f"{day}: {count}x on {bot_name}\n\nExample:\n```\n{hide_positions(examples.get(key, ''))}\n```"
                 if title in existing:
                     self._request("POST", f"/repos/{self.repo}/issues/{existing[title]}/comments", {"body": line})
                     updated += 1

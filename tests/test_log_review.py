@@ -101,3 +101,12 @@ def test_github_failure_does_not_stop_the_review(tmp_path):
     sent = []
     assert review.run_if_due(sent.append, "BABL")
     assert sent and "1 errors" in sent[0]
+
+
+def test_issue_example_hides_positions():
+    fake = FakeGitHub()
+    filer = GitHubIssueFiler(env={"LOG_REVIEW_GITHUB_TOKEN": "t"}, opener=fake)
+    example = "timeout after 2.5s: /reverse?lat=12.34567&lon=-98.76543&format=json, /points/12.3456,-98.7654"
+    filer.file(Counter({"k": 1}), {"k": example}, "BABL", "2026-12-24")
+    body = fake.calls[-1][2]["body"]
+    assert "timeout after 2.5s: /reverse?lat=#&lon=#&format=json, /points/#,#" in body

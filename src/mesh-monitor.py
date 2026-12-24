@@ -23,6 +23,7 @@ from message_utils import chunk_message
 import log_review
 import node_lookup
 import node_status
+from place_lookup import PlaceFinder
 
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
@@ -80,6 +81,11 @@ news_watcher = (
     )
     if news_client
     else None
+)
+
+# Town names for positions, from OpenStreetMap
+place_finder = PlaceFinder(
+    lambda latitude, longitude: geopy.Nominatim(user_agent="mesh-monitor", timeout=10).reverse((latitude, longitude))
 )
 
 logging.info("Starting Mesh Monitor")
@@ -1099,20 +1105,7 @@ def find_location_by_coordinates(latitude, longitude):
     Returns:
         str: The location name, or "Unknown" if the location cannot be determined.
     """
-    try:
-        geolocator = geopy.Nominatim(user_agent="mesh-monitor", timeout=10)
-        location = geolocator.reverse((latitude, longitude))
-        if location and 'address' in location.raw:
-            address = location.raw['address']
-            for key in ['city', 'town', 'township', 'municipality', 'county']:
-                if key in address:
-                    return address[key]
-    except Exception as e:
-        logging.error(f"Error with geolookup: {e}")
-        return "Unknown"
-    
-    # If we can't find a location, return "Unknown"
-    return "Unknown"
+    return place_finder.find(latitude, longitude)
 
 def find_location_by_node_num(interface, node_num):
     """
