@@ -19,7 +19,7 @@ from mcp_client import client_from_env
 import unhandled_packets
 from radio_connection import RadioConnectionConfig, connect_with_retry, failure_level, is_connected
 import bot_commands
-from message_utils import chunk_message
+from message_utils import chunk_message, send_packets
 import log_review
 import node_lookup
 import node_status
@@ -1405,7 +1405,7 @@ def send_trace_route(interface, node_num, channel, hop_limit=1, reply_to="^all")
         else:
             send_message(interface, f"Error tracing {node_num} - {short_name}: {e}", admin_channel_number, "^all")
 
-def send_message(interface, message, channel, to_id):
+def send_message(interface, message, channel, to_id, reliable=False):
     """
     Send text to a channel or node, split into numbered packets on word
     boundaries when it is too long for one (see message_utils.chunk_message).
@@ -1415,6 +1415,7 @@ def send_message(interface, message, channel, to_id):
         message (str): The message to send.
         channel (int): The channel to send the message to.
         to_id: "^all", or a node number for a DM.
+        reliable (bool): Have the radio repeat a packet that nobody relays (see message_utils.send_packets).
 
     Returns:
         bool: True when every packet was handed to the radio, False when one failed.
@@ -1422,14 +1423,11 @@ def send_message(interface, message, channel, to_id):
     chunks = chunk_message(message)
     if len(chunks) > 1:
         logging.info(f"Message is {len(message.encode('utf-8'))} bytes, sending as {len(chunks)} packets")
-    for chunk in chunks:
-        try:
-            interface.sendText(chunk, channelIndex=channel, destinationId=to_id)
-        except Exception as e:
-            logging.log(failure_level(e), f"Error sending message: {e}")
-            return False
-        if len(chunks) > 1:
-            time.sleep(1)  # Keep the parts in order and give the mesh a moment
+    try:
+        send_packets(interface, chunks, channel, to_id, reliable)
+    except Exception as e:
+        logging.log(failure_level(e), f"Error sending message: {e}")
+        return False
     node_name = to_id if to_id == "^all" else lookup_short_name(interface, to_id)
     logging.info(f"Packet Sent: {message} to channel {channel} and node {node_name}")
     return True
@@ -1626,7 +1624,7 @@ def send_weather_alerts_if_needed(interface, channel):
         return
 
     def send(text):
-        if not send_message(interface, text, channel, "^all"):
+        if not send_message(interface, text, channel, "^all", reliable=True):
             return False
         sitrep.log_message_sent("weather-alert")
         return True

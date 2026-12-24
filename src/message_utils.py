@@ -6,6 +6,8 @@ firmware), and the limit is in UTF-8 bytes, not characters: an emoji is four
 bytes. Parts are split on word boundaries where possible and numbered "(1/3) ".
 """
 
+import time
+
 DEFAULT_MAX_BYTES = 200  # Leaves headroom under the 233-byte payload limit
 
 
@@ -72,3 +74,17 @@ def chunk_message(text, max_bytes=DEFAULT_MAX_BYTES):
         if needed <= reserve:
             return [f"({i}/{total}) {part}" for i, part in enumerate(parts, start=1)]
         reserve = needed
+
+
+def send_packets(interface, chunks, channel, to_id, reliable=False, pause=1.0):
+    """
+    Hand each packet to the radio, in order. Raises what the radio library raises.
+
+    With reliable, the radio listens for another node relaying the packet and sends it again when it hears none,
+    three times in total at most. Receivers drop the repeats, so nobody reads a message twice. It costs airtime
+    only when the first try was not relayed, so keep it for messages that matter.
+    """
+    for chunk in chunks:
+        interface.sendText(chunk, channelIndex=channel, destinationId=to_id, wantAck=reliable)
+        if len(chunks) > 1:
+            time.sleep(pause)  # Keep the parts in order and give the mesh a moment
