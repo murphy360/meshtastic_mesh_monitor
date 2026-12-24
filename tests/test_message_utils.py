@@ -51,14 +51,16 @@ class FakeInterface:
         self.sent.append((text, options))
 
 
-def test_only_a_reliable_message_asks_the_radio_to_repeat_it():
+def test_the_radio_repeats_reliable_and_split_messages_only():
     radio = FakeInterface()
     send_packets(radio, ["hello"], 1, "^all")
-    send_packets(radio, ["(1/2) flood", "(2/2) warning"], 1, "^all", reliable=True, pause=0)
+    send_packets(radio, ["warning"], 1, "^all", reliable=True)
+    send_packets(radio, ["(1/2) long", "(2/2) forecast"], 1, "^all", pause=0)
     assert [(text, options["wantAck"]) for text, options in radio.sent] == [
         ("hello", False),
-        ("(1/2) flood", True),
-        ("(2/2) warning", True),
+        ("warning", True),
+        ("(1/2) long", True),
+        ("(2/2) forecast", True),
     ]
     assert all(o["channelIndex"] == 1 and o["destinationId"] == "^all" for _, o in radio.sent)
 

@@ -236,7 +236,8 @@ ignored.
 
 **Flood control**: each node gets at most one reply per `BOT_COOLDOWN_SECONDS`
 (default 30). Admins are not throttled. Long replies are split on word
-boundaries into numbered packets of at most `MESSAGE_MAX_BYTES`.
+boundaries into numbered packets of at most `MESSAGE_MAX_BYTES`. The radio sends a
+numbered packet again when it hears no other node relay it, three times in total at most.
 
 | Variable | Default | Meaning |
 |---|---|---|

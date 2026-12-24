@@ -107,7 +107,10 @@ def send_packets(interface, chunks, channel, to_id, reliable=False, pause=3.0):
     With reliable, the radio listens for another node relaying the packet and sends it again when it hears none,
     three times in total at most. Receivers drop the repeats, so nobody reads a message twice. It costs airtime
     only when the first try was not relayed, so keep it for messages that matter.
+
+    A message in several parts is always sent this way: one lost part spoils the rest.
     """
+    reliable = reliable or len(chunks) > 1
     for chunk in chunks:
         interface.sendText(chunk, channelIndex=channel, destinationId=to_id, wantAck=reliable)
         if len(chunks) > 1:
