@@ -206,15 +206,15 @@ def onReceiveText(packet, interface):
 def onReceivePosition(packet, interface):
     #logging.info(f"[FUNCTION] onReceivePosition")
     '''
-    {'from': 3518183533, 'to': 4294967295, 'channel': 1, 
+    {'from': 305419896, 'to': 4294967295, 'channel': 1, 
     'decoded': 
         {'portnum': 'POSITION_APP', 
-        'payload': b'\r\xd5\x06\xa3\x18\x15\x0e p\xcf\x18\xe3\x02%\xa8\x91=h(\x02X}x\x00\x80\x01\x88\xe6\xb8\x10\x98\x01\n\xb8\x01 ', 
+        'payload': b'...', 
         'bitfield': 0, 
         'position': 
         {
-            'latitudeI': 413337301, 
-            'longitudeI': -814735346, 
+            'latitudeI': 123456789, 
+            'longitudeI': -987654321, 
             'altitude': 355, 
             'time': 1748865448, 
             'locationSource': 'LOC_INTERNAL', 
@@ -224,8 +224,8 @@ def onReceivePosition(packet, interface):
             'satsInView': 10, 
             'precisionBits': 32, 
             'raw': 
-                latitude_i: 413337301
-                longitude_i: -814735346
+                latitude_i: 123456789
+                longitude_i: -987654321
                 altitude: 355
                 time: 1748865448
                 location_source: LOC_INTERNAL
@@ -234,8 +234,8 @@ def onReceivePosition(packet, interface):
                 ground_track: 34485000
                 sats_in_view: 10
                 precision_bits: 32, 
-            'latitude': 41.3337301, 
-            'longitude': -81.4735346
+            'latitude': 12.3456789, 
+            'longitude': -98.7654321
         }
     }, 
     'id': 27578439, 
@@ -245,13 +245,13 @@ def onReceivePosition(packet, interface):
     'hopStart': 3, 
     'relayNode': 198, 
     'raw': 
-        from: 3518183533
+        from: 305419896
         to: 4294967295
         channel: 1
     decoded 
     {
         portnum: POSITION_APP
-        payload: "\r\325\006\243\030\025\016 p\317\030\343\002%\250\221=h(\002X}x\000\200\001\210\346\270\020\230\001\n\270\001 "
+        payload: "..."
         bitfield: 0
     }
     id: 27578439
@@ -260,7 +260,7 @@ def onReceivePosition(packet, interface):
     rx_rssi: -99
     hop_start: 3
     relay_node: 198
-    , 'fromId': '!d1b3386d', 'toId': '^all'}
+    , 'fromId': '!12345678', 'toId': '^all'}
     '''
     
     localNode = interface.getNode('^local')
@@ -596,29 +596,29 @@ def onReceiveWaypoint(packet, interface):
 
     logging.info(f"[FUNCTION] onReceiveWaypoint from {node_short_name} - {from_node_num}")
     '''
-    {'from': 2058949616, 'to': 4294967295, 'channel': 1, 'decoded': {
+    {'from': 305419896, 'to': 4294967295, 'channel': 1, 'decoded': {
     'portnum': 'WAYPOINT_APP', 
-    'payload': b'\x08\x80\xbc\x9bC\x15wC\xa3\x18\x1d\xd6\x8do\xcf \x012\x04test', 
+    'payload': b'...', 
     'bitfield': 0, 
     'waypoint': 
     {
     'id': 140959232, 
-    'latitudeI': 413352823, 
-    'longitudeI': -814772778, 
+    'latitudeI': 123456789, 
+    'longitudeI': -987654321, 
     'expire': 1, 
     'name': 'test', 
     'raw': id: 140959232
-    latitude_i: 413352823
-    longitude_i: -814772778
+    latitude_i: 123456789
+    longitude_i: -987654321
     expire: 1
     name: "test"
     }
-    }, 'id': 140959241, 'rxSnr': 6.0, 'hopLimit': 3, 'rxRssi': -41, 'hopStart': 3, 'relayNode': 240, 'raw': from: 2058949616
+    }, 'id': 140959241, 'rxSnr': 6.0, 'hopLimit': 3, 'rxRssi': -41, 'hopStart': 3, 'relayNode': 240, 'raw': from: 305419896
         to: 4294967295
         channel: 1
         decoded {
         portnum: WAYPOINT_APP
-        payload: "\010\200\274\233C\025wC\243\030\035\326\215o\317 \0012\004test"
+        payload: "..."
         bitfield: 0
     }
     '''
@@ -707,7 +707,7 @@ def onReceiveNodeStatus(packet, interface):
 def onReceiveRangeTest(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveRangeTest")
     '''
-    {'from': 2058949616, 'to': 4294967295, 'channel': 1, 'decoded': 
+    {'from': 305419896, 'to': 4294967295, 'channel': 1, 'decoded': 
         {
             'portnum': 'RANGE_TEST_APP', 
             'payload': b'seq 29', 
@@ -718,7 +718,7 @@ def onReceiveRangeTest(packet, interface):
     'rxSnr': 5.75, 
     'rxRssi': -66, 
     'raw': 
-        from: 2058949616
+        from: 305419896
         to: 4294967295
         channel: 1
     decoded 
