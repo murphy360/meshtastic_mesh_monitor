@@ -1,4 +1,4 @@
-from message_utils import chunk_message, utf8_len
+from message_utils import chunk_message, send_packets, utf8_len
 
 
 def test_short_message_is_unchanged():
@@ -41,3 +41,23 @@ def test_prefix_grows_past_nine_parts():
     assert len(chunks) >= 10
     assert all(utf8_len(c) <= 40 for c in chunks)
     assert chunks[-1].startswith(f"({len(chunks)}/{len(chunks)}) ")
+
+
+class FakeInterface:
+    def __init__(self):
+        self.sent = []
+
+    def sendText(self, text, **options):
+        self.sent.append((text, options))
+
+
+def test_only_a_reliable_message_asks_the_radio_to_repeat_it():
+    radio = FakeInterface()
+    send_packets(radio, ["hello"], 1, "^all")
+    send_packets(radio, ["(1/2) flood", "(2/2) warning"], 1, "^all", reliable=True, pause=0)
+    assert [(text, options["wantAck"]) for text, options in radio.sent] == [
+        ("hello", False),
+        ("(1/2) flood", True),
+        ("(2/2) warning", True),
+    ]
+    assert all(o["channelIndex"] == 1 and o["destinationId"] == "^all" for _, o in radio.sent)

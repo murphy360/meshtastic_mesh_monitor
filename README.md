@@ -143,7 +143,8 @@ What the bot sends, all on the admin channel:
   A 6-hour forecast that fails is tried again every 10 minutes until it is sent.
 - **Alerts**: checked every minute. A new or updated NWS alert is sent word for word; an alert that goes away
   gets an "ended" line with the time it was issued and its headline. A message the radio did not take is sent again
-  the next minute. A check that fails is logged as a warning and tried again the next minute. After five
+  the next minute. When no other node is heard relaying an alert, the radio repeats it, three times in total at most.
+  A check that fails is logged as a warning and tried again the next minute. After five
   failed checks in a row it is logged as an error, so the daily log review files it.
 - **News**: every check, each item the news server first saw since the last check, with its link. Items that were
   already there when the server first read a source are old news and are never sent. A check that fails loses
