@@ -1422,6 +1422,9 @@ def send_message(interface, message, channel, to_id):
         message (str): The message to send.
         channel (int): The channel to send the message to.
         to_id: "^all", or a node number for a DM.
+
+    Returns:
+        bool: True when every packet was handed to the radio, False when one failed.
     """
     chunks = chunk_message(message)
     if len(chunks) > 1:
@@ -1431,11 +1434,12 @@ def send_message(interface, message, channel, to_id):
             interface.sendText(chunk, channelIndex=channel, destinationId=to_id)
         except Exception as e:
             logging.log(failure_level(e), f"Error sending message: {e}")
-            return
+            return False
         if len(chunks) > 1:
             time.sleep(1)  # Keep the parts in order and give the mesh a moment
     node_name = to_id if to_id == "^all" else lookup_short_name(interface, to_id)
     logging.info(f"Packet Sent: {message} to channel {channel} and node {node_name}")
+    return True
 
 def send_thumbs_up_reply(interface, channel, original_message_id, to_id):
     """
@@ -1629,8 +1633,10 @@ def send_weather_alerts_if_needed(interface, channel):
         return
 
     def send(text):
-        send_message(interface, text, channel, "^all")
+        if not send_message(interface, text, channel, "^all"):
+            return False
         sitrep.log_message_sent("weather-alert")
+        return True
 
     alert_watcher.check_if_due(position['latitude'], position['longitude'], send)
 
