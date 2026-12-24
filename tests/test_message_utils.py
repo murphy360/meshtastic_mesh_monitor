@@ -1,4 +1,4 @@
-from message_utils import chunk_message, send_packets, utf8_len
+from message_utils import chunk_message, max_bytes_from_env, send_packets, utf8_len
 
 
 def test_short_message_is_unchanged():
@@ -61,3 +61,11 @@ def test_only_a_reliable_message_asks_the_radio_to_repeat_it():
         ("(2/2) warning", True),
     ]
     assert all(o["channelIndex"] == 1 and o["destinationId"] == "^all" for _, o in radio.sent)
+
+
+def test_packet_size_can_be_lowered_but_stays_in_range():
+    assert max_bytes_from_env({}) == 200
+    assert max_bytes_from_env({"MESSAGE_MAX_BYTES": " 50 "}) == 50
+    assert max_bytes_from_env({"MESSAGE_MAX_BYTES": "5"}) == 40
+    assert max_bytes_from_env({"MESSAGE_MAX_BYTES": "500"}) == 200
+    assert max_bytes_from_env({"MESSAGE_MAX_BYTES": "short"}) == 200
