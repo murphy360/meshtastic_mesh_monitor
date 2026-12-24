@@ -4,7 +4,15 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from local_services import AlertWatcher, ForecastSchedule, NewsWatcher, format_item, forecast_text, topics_from_env
+from local_services import (
+    AlertWatcher,
+    ForecastSchedule,
+    NewsWatcher,
+    forecast_text,
+    format_alert_ended,
+    format_item,
+    topics_from_env,
+)
 from mcp_client import McpClient, McpError, client_from_env
 
 T0 = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -146,7 +154,72 @@ def test_alerts_new_updated_and_ended():
     s.data["weather_alerts"] = {"alerts": [alert("a2", "Winter Storm Watch", "Update")]}
     sent.clear()
     w.check_if_due(1.0, 2.0, sent.append, now=T0 + timedelta(minutes=4))
-    assert sent == ["NWS Wind Advisory has ended"]
+    assert sent == ["NWS Wind Advisory has ended: Wind Advisory in effect"]
+
+
+def test_ended_line_says_when_the_alert_was_issued():
+    a = alert("a1", "Special Weather Statement")
+    a["sent"] = "2030-01-01T03:53:00-05:00"
+    assert format_alert_ended(a) == (
+        "NWS Special Weather Statement from 3:53 AM has ended: Special Weather Statement in effect"
+    )
+    assert format_alert_ended({"event": "Wind Advisory", "headline": None, "sent": None}) == "NWS Wind Advisory has ended"
+
+
+class FakeRadio:
+    """Records what was sent. While `down`, a send fails."""
+
+    def __init__(self):
+        self.sent = []
+        self.down = False
+
+    def send(self, text):
+        if self.down:
+            return False
+        self.sent.append(text)
+        return True
+
+
+def test_alert_start_that_could_not_be_sent_is_tried_again():
+    s = FakeServer()
+    w = AlertWatcher(client(s))
+    radio = FakeRadio()
+    s.data["weather_alerts"] = {"alerts": [alert("a1", "Flood Warning")]}
+    radio.down = True
+    w.check_if_due(1.0, 2.0, radio.send, now=T0)
+    radio.down = False
+    for minute in (1, 2):
+        w.check_if_due(1.0, 2.0, radio.send, now=T0 + timedelta(minutes=minute))
+    assert radio.sent == ["⚠️ NEW NWS Flood Warning (Moderate): Flood Warning in effect"]
+
+
+def test_alert_whose_start_never_went_out_gets_no_ended_line():
+    s = FakeServer()
+    w = AlertWatcher(client(s))
+    radio = FakeRadio()
+    s.data["weather_alerts"] = {"alerts": [alert("a1", "Flood Warning")]}
+    radio.down = True
+    w.check_if_due(1.0, 2.0, radio.send, now=T0)
+    radio.down = False
+    s.data["weather_alerts"] = {"alerts": []}
+    w.check_if_due(1.0, 2.0, radio.send, now=T0 + timedelta(minutes=1))
+    assert radio.sent == []
+
+
+def test_ended_line_that_could_not_be_sent_is_tried_again():
+    s = FakeServer()
+    w = AlertWatcher(client(s))
+    radio = FakeRadio()
+    s.data["weather_alerts"] = {"alerts": [alert("a1", "Flood Warning")]}
+    w.check_if_due(1.0, 2.0, radio.send, now=T0)
+    s.data["weather_alerts"] = {"alerts": []}
+    radio.sent.clear()
+    radio.down = True
+    w.check_if_due(1.0, 2.0, radio.send, now=T0 + timedelta(minutes=1))
+    radio.down = False
+    for minute in (2, 3):
+        w.check_if_due(1.0, 2.0, radio.send, now=T0 + timedelta(minutes=minute))
+    assert radio.sent == ["NWS Flood Warning has ended: Flood Warning in effect"]
 
 
 def test_alerts_a_failed_check_changes_nothing():
