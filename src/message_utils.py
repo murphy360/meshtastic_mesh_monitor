@@ -8,10 +8,17 @@ bytes. Parts are split on word boundaries where possible and numbered "(1/3) ".
 
 import logging
 import os
+import threading
 import time
 
 DEFAULT_MAX_BYTES = 200  # Leaves headroom under the 233-byte payload limit
 MIN_MAX_BYTES = 40  # Less than this and the "(1/9) " prefixes eat the airtime
+
+# The radio waits about 7 seconds for a relay before it repeats a packet. A longer pause keeps the next packet
+# from colliding with that relay or repeat.
+PAUSE_SECONDS = 10.0
+
+_sending = threading.Lock()  # The main loop and the command replies send from different threads
 
 
 def max_bytes_from_env(env=None):
@@ -100,7 +107,7 @@ def chunk_message(text, max_bytes=DEFAULT_MAX_BYTES):
         reserve = needed
 
 
-def send_packets(interface, chunks, channel, to_id, reliable=False, pause=3.0):
+def send_packets(interface, chunks, channel, to_id, reliable=False, pause=PAUSE_SECONDS):
     """
     Hand each packet to the radio, in order. Raises what the radio library raises.
 
@@ -109,9 +116,11 @@ def send_packets(interface, chunks, channel, to_id, reliable=False, pause=3.0):
     only when the first try was not relayed, so keep it for messages that matter.
 
     A message in several parts is always sent this way: one lost part spoils the rest.
+    The pause after each part is also what separates it from the next message, so one message goes out at a time.
     """
     reliable = reliable or len(chunks) > 1
-    for chunk in chunks:
-        interface.sendText(chunk, channelIndex=channel, destinationId=to_id, wantAck=reliable)
-        if len(chunks) > 1:
-            time.sleep(pause)  # Let a neighbour relay this part before the next one goes out
+    with _sending:
+        for chunk in chunks:
+            interface.sendText(chunk, channelIndex=channel, destinationId=to_id, wantAck=reliable)
+            if len(chunks) > 1:
+                time.sleep(pause)

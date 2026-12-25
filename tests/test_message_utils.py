@@ -1,4 +1,4 @@
-from message_utils import chunk_message, max_bytes_from_env, send_packets, utf8_len
+from message_utils import PAUSE_SECONDS, chunk_message, max_bytes_from_env, send_packets, utf8_len
 
 
 def test_short_message_is_unchanged():
@@ -71,3 +71,26 @@ def test_packet_size_can_be_lowered_but_stays_in_range():
     assert max_bytes_from_env({"MESSAGE_MAX_BYTES": "5"}) == 40
     assert max_bytes_from_env({"MESSAGE_MAX_BYTES": "500"}) == 200
     assert max_bytes_from_env({"MESSAGE_MAX_BYTES": "short"}) == 200
+
+
+def test_parts_are_spaced_out_and_a_single_packet_does_not_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    send_packets(FakeInterface(), ["pong"], 1, "^all")
+    assert waits == []
+    send_packets(FakeInterface(), ["(1/2) a", "(2/2) b"], 1, "^all")
+    assert waits == [PAUSE_SECONDS, PAUSE_SECONDS]
+
+
+def test_a_failed_send_does_not_block_the_next_message():
+    class BrokenInterface:
+        def sendText(self, text, **options):
+            raise OSError("radio gone")
+
+    try:
+        send_packets(BrokenInterface(), ["hello"], 1, "^all")
+    except OSError:
+        pass
+    radio = FakeInterface()
+    send_packets(radio, ["again"], 1, "^all")
+    assert [text for text, _ in radio.sent] == ["again"]
