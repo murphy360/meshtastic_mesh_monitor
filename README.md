@@ -262,7 +262,8 @@ and sends a one-line summary to the admin channel.
 With `LOG_REVIEW_GITHUB_TOKEN` set (a fine-grained token with Issues read and
 write on this repository), each kind of error also becomes a GitHub issue
 labelled `log-review`. An error that already has an open issue gets a comment
-with the day's count; close the issue once it's fixed. Coordinates in the
+with the day's count; close the issue once it's fixed. When reading a
+packet fails, the issue names the function and line that failed. Coordinates in the
 example are blanked in the issue, because it can be public. The review file in
 `/data` keeps them.
 
