@@ -238,6 +238,7 @@ ignored.
 (default 30). Admins are not throttled. Long replies are split on word
 boundaries into numbered packets of at most `MESSAGE_MAX_BYTES`. The radio sends a
 numbered packet again when it hears no other node relay it, three times in total at most.
+Parts go out 10 seconds apart, so a long reply takes up to a minute or so to arrive.
 
 | Variable | Default | Meaning |
 |---|---|---|
