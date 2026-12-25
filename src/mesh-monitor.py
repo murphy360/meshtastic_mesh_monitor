@@ -442,11 +442,7 @@ def onReceiveNeighborInfo(packet, interface):
         return
 
     logging.info(f"[FUNCTION] onReceiveNeighborInfo from {node_short_name} - {from_node_num}\n\n {packet_text.neighbors(packet)}")
-    
-    # Alert admin if a node is reporting neighbors
-    admin_message = f"Node {node_short_name} is reporting neighbors.  Please investigate."
-    send_message(interface, admin_message, admin_channel_number, "^all")
-    return
+    # Only logged: nodes send these reports regularly, and the channel is busy enough without a message for each
 
 def onReceiveTraceRoute(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveTraceroute")
