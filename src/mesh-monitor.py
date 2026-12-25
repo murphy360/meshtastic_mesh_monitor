@@ -23,6 +23,7 @@ from message_utils import chunk_message, max_bytes_from_env, send_packets
 import log_review
 import node_lookup
 import node_status
+import packet_text
 from place_lookup import PlaceFinder
 
 # Configure logging
@@ -440,12 +441,8 @@ def onReceiveNeighborInfo(packet, interface):
         # Ignore packets from local node
         return
 
-    logging.info(f"[FUNCTION] onReceiveNeighborInfo from {node_short_name} - {from_node_num}\n\n {packet['decoded']['neighbors']}")
-    
-    # Alert admin if a node is reporting neighbors
-    admin_message = f"Node {node_short_name} is reporting neighbors.  Please investigate."
-    send_message(interface, admin_message, admin_channel_number, "^all")
-    return
+    logging.info(f"[FUNCTION] onReceiveNeighborInfo from {node_short_name} - {from_node_num}\n\n {packet_text.neighbors(packet)}")
+    # Only logged: nodes send these reports regularly, and the channel is busy enough without a message for each
 
 def onReceiveTraceRoute(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveTraceroute")
@@ -469,15 +466,15 @@ def onReceiveTraceRoute(packet, interface):
     route_back = []
     snr_back = []
     message_string = ""
-    originator_node = interface.nodesByNum[packet['from']]
-    traced_node = interface.nodesByNum[packet['to']]
+    originator_node = node_lookup.node_or_placeholder(interface, packet['from'])
+    traced_node = node_lookup.node_or_placeholder(interface, packet['to'])
     global last_trace_time, public_channel_number
 
     logging.info(f"Trace Route Packet: {trace}")
     
     if 'snrBack' in trace: # if snrBack is present, then the trace was initiated by the local node and this is a reply
-        originator_node = interface.nodesByNum[packet['to']] # Originator should be local node
-        traced_node = interface.nodesByNum[packet['from']] # Traced node should be the node that was traced originally
+        originator_node = node_lookup.node_or_placeholder(interface, packet['to']) # Originator should be local node
+        traced_node = node_lookup.node_or_placeholder(interface, packet['from']) # Traced node should be the node that was traced originally
         
         # set last_trace_time for the traced node
         last_trace_time[traced_node['num']] = datetime.now(timezone.utc)
@@ -490,7 +487,7 @@ def onReceiveTraceRoute(packet, interface):
         if 'routeBack' in trace: # If routeBack is present, there's multiple hops back to the originator node
             logging.info(f"ROUTE BACK:  {trace['routeBack']}")
             for hop in trace['routeBack']:
-                node = interface.nodesByNum[hop]
+                node = node_lookup.node_or_placeholder(interface, hop)
                 logging.info(f"Adding node {node['user']['shortName']} to route back")
                 route_back.append(node)
         route_back.append(originator_node) # Add the originator node to the route back (local node)
@@ -516,17 +513,12 @@ def onReceiveTraceRoute(packet, interface):
         if 'routeTo' in trace:
             logging.info(f"ROUTE TO:  {trace['routeTo']}")
             for hop in trace['routeTo']:
-                node = interface.nodesByNum[hop]
+                node = node_lookup.node_or_placeholder(interface, hop)
                 route_to.append(node)
         elif 'route' in trace: # If routeTo is not present, use route
             logging.info(f"ROUTE:  {trace['route']}")
             for hop in trace['route']:
-                node = interface.nodesByNum[hop]
-                if node:
-                    route_to.append(node)
-                else:
-                    logging.info(f"Route not found in trace, using node num")
-                    route_to.append(hop) # Fallback to originator node if route not found
+                route_to.append(node_lookup.node_or_placeholder(interface, hop))
         
     route_to.append(traced_node)
     
@@ -626,25 +618,7 @@ def onReceiveWaypoint(packet, interface):
     logging.info(f"Waypoint_APP: {packet}")
     waypoint = packet['decoded']['waypoint']
     logging.info(f"Waypoint: {waypoint}")
-    id = waypoint['id']
-    latitude = waypoint['latitudeI']
-    longitude = waypoint['longitudeI']
-    expire = waypoint['expire']
-    name = waypoint['name']
-    if 'description' in waypoint:
-        description = waypoint['description']
-    else:
-        description = "No description"
-    logging.info(f"Waypoint ID: {id}, Latitude: {latitude}, Longitude: {longitude}, Expire: {expire}, Name: {name}, Description: {description}")
-
-    if expire == 1:
-        logging.info(f"Waypoint {name} is expired")
-        send_message(interface, f"Waypoint {name} is expired", admin_channel_number, "^all")
-    else:
-        # expire is in epoch time, so convert to datetime
-        expire_time = datetime.fromtimestamp(expire, tz=timezone.utc)
-        logging.info(f"Waypoint {name} expires at {expire_time}")
-        send_message(interface, f"Waypoint {name}, {description} expires at {expire_time}", admin_channel_number, "^all")
+    send_message(interface, packet_text.waypoint_message(waypoint), admin_channel_number, "^all")
 
 def onReceiveNodeInfo(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveNodeInfo")
