@@ -6,7 +6,40 @@ firmware), and the limit is in UTF-8 bytes, not characters: an emoji is four
 bytes. Parts are split on word boundaries where possible and numbered "(1/3) ".
 """
 
+import logging
+import os
+import threading
+import time
+
 DEFAULT_MAX_BYTES = 200  # Leaves headroom under the 233-byte payload limit
+MIN_MAX_BYTES = 40  # Less than this and the "(1/9) " prefixes eat the airtime
+
+# The radio waits about 7 seconds for a relay before it repeats a packet. A longer pause keeps the next packet
+# from colliding with that relay or repeat.
+PAUSE_SECONDS = 10.0
+
+_sending = threading.Lock()  # The main loop and the command replies send from different threads
+
+
+def max_bytes_from_env(env=None):
+    """
+    The largest packet to send, from MESSAGE_MAX_BYTES, kept between MIN_MAX_BYTES and DEFAULT_MAX_BYTES.
+
+    Some radios garble long packets, so the owner can ask for shorter ones.
+    """
+    env = os.environ if env is None else env
+    value = (env.get("MESSAGE_MAX_BYTES") or "").strip()
+    if not value:
+        return DEFAULT_MAX_BYTES
+    try:
+        wanted = int(value)
+    except ValueError:
+        logging.warning(f"MESSAGE_MAX_BYTES is not a whole number, using {DEFAULT_MAX_BYTES}")
+        return DEFAULT_MAX_BYTES
+    limit = min(max(wanted, MIN_MAX_BYTES), DEFAULT_MAX_BYTES)
+    if limit != wanted:
+        logging.warning(f"MESSAGE_MAX_BYTES must be {MIN_MAX_BYTES} to {DEFAULT_MAX_BYTES}, using {limit}")
+    return limit
 
 
 def utf8_len(text):
@@ -72,3 +105,22 @@ def chunk_message(text, max_bytes=DEFAULT_MAX_BYTES):
         if needed <= reserve:
             return [f"({i}/{total}) {part}" for i, part in enumerate(parts, start=1)]
         reserve = needed
+
+
+def send_packets(interface, chunks, channel, to_id, reliable=False, pause=PAUSE_SECONDS):
+    """
+    Hand each packet to the radio, in order. Raises what the radio library raises.
+
+    With reliable, the radio listens for another node relaying the packet and sends it again when it hears none,
+    three times in total at most. Receivers drop the repeats, so nobody reads a message twice. It costs airtime
+    only when the first try was not relayed, so keep it for messages that matter.
+
+    A message in several parts is always sent this way: one lost part spoils the rest.
+    The pause after each part is also what separates it from the next message, so one message goes out at a time.
+    """
+    reliable = reliable or len(chunks) > 1
+    with _sending:
+        for chunk in chunks:
+            interface.sendText(chunk, channelIndex=channel, destinationId=to_id, wantAck=reliable)
+            if len(chunks) > 1:
+                time.sleep(pause)

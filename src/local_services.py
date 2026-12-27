@@ -10,7 +10,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from mcp_client import McpClient, McpError
 
-Send = Callable[[str], None]
+# Sends one text. Only an answer of False means that it did not go out.
+Send = Callable[[str], Optional[bool]]
 
 
 def forecast_text(client: McpClient, latitude: float, longitude: float, max_bytes: int = 200) -> Optional[str]:
@@ -74,11 +75,24 @@ def format_alert(prefix: str, alert: Dict[str, Any]) -> str:
     return f"⚠️ {prefix} NWS {alert['event']} ({severity}): {headline}"
 
 
+def format_alert_ended(alert: Dict[str, Any]) -> str:
+    """The "ended" line. It says when NWS issued the alert and what it was, for a reader who missed the start."""
+    issued = _parse_time(alert.get("sent"))
+    # NWS writes the time with the local offset of the alert's area, so this is local time there.
+    when = f" from {issued.strftime('%I:%M %p').lstrip('0')}" if issued else ""
+    text = f"NWS {alert['event']}{when} has ended"
+    headline = alert.get("headline")
+    return f"{text}: {headline}" if headline else text
+
+
 class AlertWatcher:
     """Broadcasts NWS alerts for a point: new and updated ones, and an "ended" line when one goes away.
 
     NWS gives each alert an id. An update comes as a new id with messageType Update, and the old id goes away
     without an "ended" line, so an event that is still active is never announced as ended.
+
+    A message that could not be sent is tried again at the next check. An alert whose start never went out gets no
+    "ended" line.
 
     The check runs every minute, so one that fails now and then (NWS slow, a DNS hiccup) is only a warning. It
     becomes an error once `failures_before_error` checks in a row have failed, which means alerts are really down.
@@ -113,16 +127,20 @@ class AlertWatcher:
             return
         self.failures = 0
         current = {a["id"]: a for a in data.get("alerts", []) if a.get("id") and a.get("event")}
+        announced: Dict[str, Dict[str, Any]] = {}
         for alert_id, alert in current.items():
-            if alert_id in self.active:
-                continue
-            prefix = "UPDATED" if alert.get("messageType") == "Update" else "NEW"
-            send(format_alert(prefix, alert))
+            if alert_id not in self.active:
+                prefix = "UPDATED" if alert.get("messageType") == "Update" else "NEW"
+                if send(format_alert(prefix, alert)) is False:
+                    continue
+            announced[alert_id] = alert
         still = {a["event"] for a in current.values()}
         for alert_id, alert in self.active.items():
-            if alert_id not in current and alert["event"] not in still:
-                send(f"NWS {alert['event']} has ended")
-        self.active = current
+            if alert_id in current or alert["event"] in still:
+                continue
+            if send(format_alert_ended(alert)) is False:
+                announced[alert_id] = alert
+        self.active = announced
 
 
 def format_item(item: Dict[str, Any]) -> str:

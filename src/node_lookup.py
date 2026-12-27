@@ -8,6 +8,8 @@ packet handlers on its publishing thread, so the log only says "Unexpected error
 
 from typing import Any, Dict, Optional
 
+UNREADABLE_HOP = 0xFFFFFFFF  # A traceroute's entry for a node that passed it on without being able to read it
+
 
 def known_node(interface: Any, node_num: Any) -> Optional[Dict[str, Any]]:
     """The radio's record of a node, or None when it has not heard the node's NodeInfo."""
@@ -25,6 +27,23 @@ def short_name(interface: Any, node_num: Any, default: str = "Unknown") -> str:
 
 def long_name(interface: Any, node_num: Any, default: str = "Unknown") -> str:
     return _user_field(interface, node_num, "longName", default)
+
+
+def node_or_placeholder(interface: Any, node_num: int) -> Dict[str, Any]:
+    """The radio's record of a node, with made-up names where it has none, so a traceroute can always name each hop.
+
+    An unknown node gets the names the meshtastic library would give it. A node that could not read the traceroute
+    is recorded in the route as UNREADABLE_HOP, and gets "?".
+    """
+    node = known_node(interface, node_num) or {"num": node_num}
+    user = node.get("user") or {}
+    if user.get("shortName"):
+        return node
+    node_id = f"!{node_num:08x}"
+    names = {"id": node_id, "shortName": node_id[-4:], "longName": f"Meshtastic {node_id[-4:]}"}
+    if node_num == UNREADABLE_HOP:
+        names.update(shortName="?", longName="Unknown node")
+    return {**node, "user": {**names, **{field: value for field, value in user.items() if value}}}
 
 
 def is_learned_name(node_id: str, short: Optional[str], long: Optional[str], hw_model: Optional[str]) -> bool:

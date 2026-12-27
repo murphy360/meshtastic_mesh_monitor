@@ -112,6 +112,11 @@ Example: the Waveshare SX1262 LoRa/GNSS HAT uses `lora-waveshare-sxxx.yaml`, plu
 `gps-ttyS0.yaml` for its GPS (enable the UART with `sudo raspi-config nonint do_serial_hw 0`
 and disable the serial console with `sudo raspi-config nonint do_serial_cons 1`).
 
+**The Waveshare SX1262 HAT can lose long messages.** Meshtastic
+[does not recommend it](https://meshtastic.org/docs/meshtasticd/hardware/) for that reason. If short messages from the
+bot arrive and long ones don't, lower `MESSAGE_MAX_BYTES`. The bot then sends more, shorter packets. That uses more
+airtime, and it does not help messages typed in MeshMonitor. The lasting fix is another radio.
+
 If meshtasticd is installed natively (`apt install meshtasticd`) instead of in Docker,
 copy the presets into `/etc/meshtasticd/config.d/` and remove the `meshtasticd` service
 from the compose file; MeshMonitor still finds it on `127.0.0.1:4403`.
@@ -142,7 +147,9 @@ What the bot sends, all on the admin channel:
 - **Forecast**: one line every 6 hours for the bot's own node, and on the `forecast` command for the asker's node.
   A 6-hour forecast that fails is tried again every 10 minutes until it is sent.
 - **Alerts**: checked every minute. A new or updated NWS alert is sent word for word; an alert that goes away
-  gets an "ended" line. A check that fails is logged as a warning and tried again the next minute. After five
+  gets an "ended" line with the time it was issued and its headline. A message the radio did not take is sent again
+  the next minute. When no other node is heard relaying an alert, the radio repeats it, three times in total at most.
+  A check that fails is logged as a warning and tried again the next minute. After five
   failed checks in a row it is logged as an error, so the daily log review files it.
 - **News**: every check, each item the news server first saw since the last check, with its link. Items that were
   already there when the server first read a source are old news and are never sent. A check that fails loses
@@ -229,13 +236,16 @@ ignored.
 
 **Flood control**: each node gets at most one reply per `BOT_COOLDOWN_SECONDS`
 (default 30). Admins are not throttled. Long replies are split on word
-boundaries into numbered packets of at most 200 bytes.
+boundaries into numbered packets of at most `MESSAGE_MAX_BYTES`. The radio sends a
+numbered packet again when it hears no other node relay it, three times in total at most.
+Parts go out 10 seconds apart, so a long reply takes up to a minute or so to arrive.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `BOT_ADMIN_NODES` | none | Comma separated admin node IDs (`!a1b2c3d4` or decimal) |
 | `BOT_COOLDOWN_SECONDS` | `30` | Minimum time between replies to one node |
 | `BOT_DISABLED_COMMANDS` | none | Commands to turn off, e.g. `ping` if MeshMonitor answers it |
+| `MESSAGE_MAX_BYTES` | `200` | Longest packet the bot sends, 40 to 200 bytes. Lower it when long messages go missing |
 | `GEMINI_API_KEY` | none | [Google AI Studio](https://aistudio.google.com/) key. Without it the bot still runs; DMs get a fixed reply and messages go out as written |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model. Change it here when Google [retires a model](https://ai.google.dev/gemini-api/docs/deprecations) |
 | `GEMINI_MAX_OUTPUT_TOKENS` | `256` | Token cap per reply |
@@ -252,7 +262,10 @@ and sends a one-line summary to the admin channel.
 With `LOG_REVIEW_GITHUB_TOKEN` set (a fine-grained token with Issues read and
 write on this repository), each kind of error also becomes a GitHub issue
 labelled `log-review`. An error that already has an open issue gets a comment
-with the day's count; close the issue once it's fixed.
+with the day's count; close the issue once it's fixed. When reading a
+packet fails, the issue names the function and line that failed. Coordinates in the
+example are blanked in the issue, because it can be public. The review file in
+`/data` keeps them.
 
 ### Running behind MeshMonitor
 
@@ -283,7 +296,7 @@ MESHTASTIC_PORT=4404        # MeshMonitor's virtual node port
 
 ### Weather Alerts
 - NWS alerts from the weather MCP server, for the bot's own position
-- Sent word for word when new or updated, with a line when one ends
+- Sent word for word when new or updated, with a line that names the alert when it ends
 
 ### Network Monitoring
 - Track node status and connectivity

@@ -19,10 +19,12 @@ from mcp_client import client_from_env
 import unhandled_packets
 from radio_connection import RadioConnectionConfig, connect_with_retry, failure_level, is_connected
 import bot_commands
-from message_utils import chunk_message
+from message_utils import chunk_message, max_bytes_from_env, send_packets
 import log_review
 import node_lookup
 import node_status
+import packet_text
+from place_lookup import PlaceFinder
 
 # Configure logging
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s', level=logging.INFO)
@@ -64,6 +66,7 @@ gemini_interface = GeminiInterface()
 # Bot commands, admin list and per-node cooldown, see bot_commands.py
 bot_config = bot_commands.BotConfig.from_env(public_channel=public_channel_number, admin_channel=admin_channel_number)
 command_parser = bot_commands.CommandParser(disabled=bot_config.disabled_commands)
+message_max_bytes = max_bytes_from_env()  # Longest packet to send, see message_utils.py
 bot_cooldown = bot_commands.Cooldown(bot_config.cooldown_seconds)
 unhandled_reporter = unhandled_packets.UnhandledPacketReporter()  # Limits "Unhandled Portnum" admin messages
 
@@ -80,6 +83,11 @@ news_watcher = (
     )
     if news_client
     else None
+)
+
+# Town names for positions, from OpenStreetMap
+place_finder = PlaceFinder(
+    lambda latitude, longitude: geopy.Nominatim(user_agent="mesh-monitor", timeout=10).reverse((latitude, longitude))
 )
 
 logging.info("Starting Mesh Monitor")
@@ -200,15 +208,15 @@ def onReceiveText(packet, interface):
 def onReceivePosition(packet, interface):
     #logging.info(f"[FUNCTION] onReceivePosition")
     '''
-    {'from': 3518183533, 'to': 4294967295, 'channel': 1, 
+    {'from': 305419896, 'to': 4294967295, 'channel': 1, 
     'decoded': 
         {'portnum': 'POSITION_APP', 
-        'payload': b'\r\xd5\x06\xa3\x18\x15\x0e p\xcf\x18\xe3\x02%\xa8\x91=h(\x02X}x\x00\x80\x01\x88\xe6\xb8\x10\x98\x01\n\xb8\x01 ', 
+        'payload': b'...', 
         'bitfield': 0, 
         'position': 
         {
-            'latitudeI': 413337301, 
-            'longitudeI': -814735346, 
+            'latitudeI': 123456789, 
+            'longitudeI': -987654321, 
             'altitude': 355, 
             'time': 1748865448, 
             'locationSource': 'LOC_INTERNAL', 
@@ -218,8 +226,8 @@ def onReceivePosition(packet, interface):
             'satsInView': 10, 
             'precisionBits': 32, 
             'raw': 
-                latitude_i: 413337301
-                longitude_i: -814735346
+                latitude_i: 123456789
+                longitude_i: -987654321
                 altitude: 355
                 time: 1748865448
                 location_source: LOC_INTERNAL
@@ -228,8 +236,8 @@ def onReceivePosition(packet, interface):
                 ground_track: 34485000
                 sats_in_view: 10
                 precision_bits: 32, 
-            'latitude': 41.3337301, 
-            'longitude': -81.4735346
+            'latitude': 12.3456789, 
+            'longitude': -98.7654321
         }
     }, 
     'id': 27578439, 
@@ -239,13 +247,13 @@ def onReceivePosition(packet, interface):
     'hopStart': 3, 
     'relayNode': 198, 
     'raw': 
-        from: 3518183533
+        from: 305419896
         to: 4294967295
         channel: 1
     decoded 
     {
         portnum: POSITION_APP
-        payload: "\r\325\006\243\030\025\016 p\317\030\343\002%\250\221=h(\002X}x\000\200\001\210\346\270\020\230\001\n\270\001 "
+        payload: "..."
         bitfield: 0
     }
     id: 27578439
@@ -254,7 +262,7 @@ def onReceivePosition(packet, interface):
     rx_rssi: -99
     hop_start: 3
     relay_node: 198
-    , 'fromId': '!d1b3386d', 'toId': '^all'}
+    , 'fromId': '!12345678', 'toId': '^all'}
     '''
     
     localNode = interface.getNode('^local')
@@ -433,12 +441,8 @@ def onReceiveNeighborInfo(packet, interface):
         # Ignore packets from local node
         return
 
-    logging.info(f"[FUNCTION] onReceiveNeighborInfo from {node_short_name} - {from_node_num}\n\n {packet['decoded']['neighbors']}")
-    
-    # Alert admin if a node is reporting neighbors
-    admin_message = f"Node {node_short_name} is reporting neighbors.  Please investigate."
-    send_message(interface, admin_message, admin_channel_number, "^all")
-    return
+    logging.info(f"[FUNCTION] onReceiveNeighborInfo from {node_short_name} - {from_node_num}\n\n {packet_text.neighbors(packet)}")
+    # Only logged: nodes send these reports regularly, and the channel is busy enough without a message for each
 
 def onReceiveTraceRoute(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveTraceroute")
@@ -462,15 +466,15 @@ def onReceiveTraceRoute(packet, interface):
     route_back = []
     snr_back = []
     message_string = ""
-    originator_node = interface.nodesByNum[packet['from']]
-    traced_node = interface.nodesByNum[packet['to']]
+    originator_node = node_lookup.node_or_placeholder(interface, packet['from'])
+    traced_node = node_lookup.node_or_placeholder(interface, packet['to'])
     global last_trace_time, public_channel_number
 
     logging.info(f"Trace Route Packet: {trace}")
     
     if 'snrBack' in trace: # if snrBack is present, then the trace was initiated by the local node and this is a reply
-        originator_node = interface.nodesByNum[packet['to']] # Originator should be local node
-        traced_node = interface.nodesByNum[packet['from']] # Traced node should be the node that was traced originally
+        originator_node = node_lookup.node_or_placeholder(interface, packet['to']) # Originator should be local node
+        traced_node = node_lookup.node_or_placeholder(interface, packet['from']) # Traced node should be the node that was traced originally
         
         # set last_trace_time for the traced node
         last_trace_time[traced_node['num']] = datetime.now(timezone.utc)
@@ -483,7 +487,7 @@ def onReceiveTraceRoute(packet, interface):
         if 'routeBack' in trace: # If routeBack is present, there's multiple hops back to the originator node
             logging.info(f"ROUTE BACK:  {trace['routeBack']}")
             for hop in trace['routeBack']:
-                node = interface.nodesByNum[hop]
+                node = node_lookup.node_or_placeholder(interface, hop)
                 logging.info(f"Adding node {node['user']['shortName']} to route back")
                 route_back.append(node)
         route_back.append(originator_node) # Add the originator node to the route back (local node)
@@ -509,17 +513,12 @@ def onReceiveTraceRoute(packet, interface):
         if 'routeTo' in trace:
             logging.info(f"ROUTE TO:  {trace['routeTo']}")
             for hop in trace['routeTo']:
-                node = interface.nodesByNum[hop]
+                node = node_lookup.node_or_placeholder(interface, hop)
                 route_to.append(node)
         elif 'route' in trace: # If routeTo is not present, use route
             logging.info(f"ROUTE:  {trace['route']}")
             for hop in trace['route']:
-                node = interface.nodesByNum[hop]
-                if node:
-                    route_to.append(node)
-                else:
-                    logging.info(f"Route not found in trace, using node num")
-                    route_to.append(hop) # Fallback to originator node if route not found
+                route_to.append(node_lookup.node_or_placeholder(interface, hop))
         
     route_to.append(traced_node)
     
@@ -590,54 +589,36 @@ def onReceiveWaypoint(packet, interface):
 
     logging.info(f"[FUNCTION] onReceiveWaypoint from {node_short_name} - {from_node_num}")
     '''
-    {'from': 2058949616, 'to': 4294967295, 'channel': 1, 'decoded': {
+    {'from': 305419896, 'to': 4294967295, 'channel': 1, 'decoded': {
     'portnum': 'WAYPOINT_APP', 
-    'payload': b'\x08\x80\xbc\x9bC\x15wC\xa3\x18\x1d\xd6\x8do\xcf \x012\x04test', 
+    'payload': b'...', 
     'bitfield': 0, 
     'waypoint': 
     {
     'id': 140959232, 
-    'latitudeI': 413352823, 
-    'longitudeI': -814772778, 
+    'latitudeI': 123456789, 
+    'longitudeI': -987654321, 
     'expire': 1, 
     'name': 'test', 
     'raw': id: 140959232
-    latitude_i: 413352823
-    longitude_i: -814772778
+    latitude_i: 123456789
+    longitude_i: -987654321
     expire: 1
     name: "test"
     }
-    }, 'id': 140959241, 'rxSnr': 6.0, 'hopLimit': 3, 'rxRssi': -41, 'hopStart': 3, 'relayNode': 240, 'raw': from: 2058949616
+    }, 'id': 140959241, 'rxSnr': 6.0, 'hopLimit': 3, 'rxRssi': -41, 'hopStart': 3, 'relayNode': 240, 'raw': from: 305419896
         to: 4294967295
         channel: 1
         decoded {
         portnum: WAYPOINT_APP
-        payload: "\010\200\274\233C\025wC\243\030\035\326\215o\317 \0012\004test"
+        payload: "..."
         bitfield: 0
     }
     '''
     logging.info(f"Waypoint_APP: {packet}")
     waypoint = packet['decoded']['waypoint']
     logging.info(f"Waypoint: {waypoint}")
-    id = waypoint['id']
-    latitude = waypoint['latitudeI']
-    longitude = waypoint['longitudeI']
-    expire = waypoint['expire']
-    name = waypoint['name']
-    if 'description' in waypoint:
-        description = waypoint['description']
-    else:
-        description = "No description"
-    logging.info(f"Waypoint ID: {id}, Latitude: {latitude}, Longitude: {longitude}, Expire: {expire}, Name: {name}, Description: {description}")
-
-    if expire == 1:
-        logging.info(f"Waypoint {name} is expired")
-        send_message(interface, f"Waypoint {name} is expired", admin_channel_number, "^all")
-    else:
-        # expire is in epoch time, so convert to datetime
-        expire_time = datetime.fromtimestamp(expire, tz=timezone.utc)
-        logging.info(f"Waypoint {name} expires at {expire_time}")
-        send_message(interface, f"Waypoint {name}, {description} expires at {expire_time}", admin_channel_number, "^all")
+    send_message(interface, packet_text.waypoint_message(waypoint), admin_channel_number, "^all")
 
 def onReceiveNodeInfo(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveNodeInfo")
@@ -701,7 +682,7 @@ def onReceiveNodeStatus(packet, interface):
 def onReceiveRangeTest(packet, interface):
     #logging.info(f"[FUNCTION] onReceiveRangeTest")
     '''
-    {'from': 2058949616, 'to': 4294967295, 'channel': 1, 'decoded': 
+    {'from': 305419896, 'to': 4294967295, 'channel': 1, 'decoded': 
         {
             'portnum': 'RANGE_TEST_APP', 
             'payload': b'seq 29', 
@@ -712,7 +693,7 @@ def onReceiveRangeTest(packet, interface):
     'rxSnr': 5.75, 
     'rxRssi': -66, 
     'raw': 
-        from: 2058949616
+        from: 305419896
         to: 4294967295
         channel: 1
     decoded 
@@ -1099,20 +1080,7 @@ def find_location_by_coordinates(latitude, longitude):
     Returns:
         str: The location name, or "Unknown" if the location cannot be determined.
     """
-    try:
-        geolocator = geopy.Nominatim(user_agent="mesh-monitor", timeout=10)
-        location = geolocator.reverse((latitude, longitude))
-        if location and 'address' in location.raw:
-            address = location.raw['address']
-            for key in ['city', 'town', 'township', 'municipality', 'county']:
-                if key in address:
-                    return address[key]
-    except Exception as e:
-        logging.error(f"Error with geolookup: {e}")
-        return "Unknown"
-    
-    # If we can't find a location, return "Unknown"
-    return "Unknown"
+    return place_finder.find(latitude, longitude)
 
 def find_location_by_node_num(interface, node_num):
     """
@@ -1412,7 +1380,7 @@ def send_trace_route(interface, node_num, channel, hop_limit=1, reply_to="^all")
         else:
             send_message(interface, f"Error tracing {node_num} - {short_name}: {e}", admin_channel_number, "^all")
 
-def send_message(interface, message, channel, to_id):
+def send_message(interface, message, channel, to_id, reliable=False):
     """
     Send text to a channel or node, split into numbered packets on word
     boundaries when it is too long for one (see message_utils.chunk_message).
@@ -1422,20 +1390,22 @@ def send_message(interface, message, channel, to_id):
         message (str): The message to send.
         channel (int): The channel to send the message to.
         to_id: "^all", or a node number for a DM.
+        reliable (bool): Have the radio repeat a packet that nobody relays (see message_utils.send_packets).
+
+    Returns:
+        bool: True when every packet was handed to the radio, False when one failed.
     """
-    chunks = chunk_message(message)
+    chunks = chunk_message(message, message_max_bytes)
     if len(chunks) > 1:
         logging.info(f"Message is {len(message.encode('utf-8'))} bytes, sending as {len(chunks)} packets")
-    for chunk in chunks:
-        try:
-            interface.sendText(chunk, channelIndex=channel, destinationId=to_id)
-        except Exception as e:
-            logging.log(failure_level(e), f"Error sending message: {e}")
-            return
-        if len(chunks) > 1:
-            time.sleep(1)  # Keep the parts in order and give the mesh a moment
+    try:
+        send_packets(interface, chunks, channel, to_id, reliable)
+    except Exception as e:
+        logging.log(failure_level(e), f"Error sending message: {e}")
+        return False
     node_name = to_id if to_id == "^all" else lookup_short_name(interface, to_id)
     logging.info(f"Packet Sent: {message} to channel {channel} and node {node_name}")
+    return True
 
 def send_thumbs_up_reply(interface, channel, original_message_id, to_id):
     """
@@ -1609,7 +1579,7 @@ def send_weather_forecast(interface, latitude, longitude, node_short_name, node_
     if weather_client is None:
         logging.info("Weather is off: WEATHER_MCP_URL and WEATHER_MCP_KEY are not set")
         return False
-    # One mesh packet: 200 bytes, less the "SHRT: " in front.
+    # At most 200 bytes, less the "SHRT: " in front.
     forecast_text = local_services.forecast_text(weather_client, latitude, longitude, max_bytes=190)
     if not forecast_text:
         return False
@@ -1629,8 +1599,10 @@ def send_weather_alerts_if_needed(interface, channel):
         return
 
     def send(text):
-        send_message(interface, text, channel, "^all")
+        if not send_message(interface, text, channel, "^all", reliable=True):
+            return False
         sitrep.log_message_sent("weather-alert")
+        return True
 
     alert_watcher.check_if_due(position['latitude'], position['longitude'], send)
 

@@ -67,6 +67,7 @@ services:
       - BOT_ADMIN_NODES=!a1b2c3d4              # your own nodes, comma separated
       - BOT_DISABLED_COMMANDS=ping             # MeshMonitor's autoresponder answers it
       # - BOT_COOLDOWN_SECONDS=30
+      # - MESSAGE_MAX_BYTES=200               # lower it when long messages go missing
       # - LOG_REVIEW_GITHUB_TOKEN=github_pat_...  # files daily errors as GitHub issues
       # Weather and local news from their MCP servers (murphy360/weather-mcp, murphy360/news-mcp). Each is off
       # until its URL and key are set. The key is one of the server's MCP_API_KEYS.

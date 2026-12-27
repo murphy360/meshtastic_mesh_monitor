@@ -19,25 +19,54 @@ Environment variables:
 import logging
 import os
 import re
+import sys
 import threading
+import traceback
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 _NUMBERS = re.compile(r"![0-9a-f]{8}|0x[0-9a-f]+|\d[\d.:,-]*", re.IGNORECASE)
 
+# A latitude or longitude in a message or URL: four or more decimals
+_COORDINATE = re.compile(r"-?\d{1,3}\.\d{4,}")
+
 # Lines the meshtastic library logs as errors when the radio connection drops. The bot reconnects by itself, so they
 # count as warnings. An outage that lasts is an error from radio_connection.py.
 _LIBRARY_DROP_MESSAGES = ("Unexpected OSError, terminating meshtastic reader", "Socket send error, reconnecting")
+
+# What the library logs when one of the bot's packet handlers fails
+_LIBRARY_HANDLER_ERROR = "Unexpected error in deferred execution"
 
 
 def is_routine_drop(record) -> bool:
     return record.name.startswith("meshtastic") and str(record.msg).startswith(_LIBRARY_DROP_MESSAGES)
 
 
+def handler_error(record):
+    """Where one of the bot's packet handlers failed, as (function, "file:line function: error"), or None.
+
+    The meshtastic library runs the handlers. When one fails it logs only the kind of error, from inside its except
+    block, and prints the traceback to stdout. The log handlers run in that block too, so the error is still at hand.
+    """
+    error = sys.exc_info()[1]
+    if error is None or not str(record.msg).startswith(_LIBRARY_HANDLER_ERROR):
+        return None
+    frames = traceback.extract_tb(error.__traceback__)
+    bot_directory = os.path.dirname(os.path.abspath(__file__))
+    own = [frame for frame in frames if os.path.dirname(os.path.abspath(frame.filename)) == bot_directory]
+    frame = (own or frames)[-1]
+    return frame.name, f"{os.path.basename(frame.filename)}:{frame.lineno} {frame.name}: {error!r}"
+
+
 def signature(message: str) -> str:
     """Group key for a log message: numbers, node IDs and times blanked out."""
     first_line = message.strip().splitlines()[0] if message.strip() else ""
     return _NUMBERS.sub("#", first_line)[:160]
+
+
+def hide_positions(text: str) -> str:
+    """Blanks coordinates. The issues can be public, and a node's position is often someone's home."""
+    return _COORDINATE.sub("#", text)
 
 
 class ErrorCollector(logging.Handler):
@@ -58,6 +87,9 @@ class ErrorCollector(logging.Handler):
             message = record.getMessage()
         except Exception:
             message = str(record.msg)
+        failed = handler_error(record)
+        if failed:
+            message = f"{message.strip()} in {failed[0]}\n{failed[1]}"
         # Line numbers stay out of the key, so a redeploy doesn't make every error look new
         key = f"{record.filename} {signature(message)}"
         with self._lock_counts:
@@ -200,7 +232,7 @@ class GitHubIssueFiler:
                 page += 1
             for key, count in errors.most_common():
                 title = self.title_for(key)
-                line = f"{day}: {count}x on {bot_name}\n\nExample:\n```\n{examples.get(key, '')}\n```"
+                line = f"{day}: {count}x on {bot_name}\n\nExample:\n```\n{hide_positions(examples.get(key, ''))}\n```"
                 if title in existing:
                     self._request("POST", f"/repos/{self.repo}/issues/{existing[title]}/comments", {"body": line})
                     updated += 1

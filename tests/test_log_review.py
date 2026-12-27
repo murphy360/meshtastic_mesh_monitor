@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime, timezone
 
+import packet_text
 from log_review import DailyLogReview, ErrorCollector, format_summary, signature
 
 
@@ -101,3 +102,38 @@ def test_github_failure_does_not_stop_the_review(tmp_path):
     sent = []
     assert review.run_if_due(sent.append, "BABL")
     assert sent and "1 errors" in sent[0]
+
+
+def test_issue_example_hides_positions():
+    fake = FakeGitHub()
+    filer = GitHubIssueFiler(env={"LOG_REVIEW_GITHUB_TOKEN": "t"}, opener=fake)
+    example = "timeout after 2.5s: /reverse?lat=12.34567&lon=-98.76543&format=json, /points/12.3456,-98.7654"
+    filer.file(Counter({"k": 1}), {"k": example}, "BABL", "2026-12-24")
+    body = fake.calls[-1][2]["body"]
+    assert "timeout after 2.5s: /reverse?lat=#&lon=#&format=json, /points/#,#" in body
+
+
+def test_a_failed_packet_handler_is_named():
+    """The library logs only the kind of error, which was all that issue #71 could say."""
+    c = ErrorCollector()
+    message = "Unexpected error in deferred execution <class 'KeyError'>"
+    for handler in (packet_text.neighbors, packet_text.waypoint_message):
+        try:
+            handler({} if handler is packet_text.neighbors else None)
+        except Exception:
+            c.handle(record(logging.ERROR, message))
+    c.handle(record(logging.ERROR, message))
+    errors, _, examples, _ = c.take()
+    key = f"mesh-monitor.py {message}"
+    assert dict(errors) == {f"{key} in neighbors": 1, f"{key} in waypoint_message": 1, key: 1}
+    example = examples[f"{key} in neighbors"]
+    assert "packet_text.py:" in example and example.endswith("neighbors: KeyError('decoded')")
+
+
+def test_other_errors_are_left_as_they_are():
+    c = ErrorCollector()
+    try:
+        raise KeyError("num")
+    except KeyError:
+        c.handle(record(logging.ERROR, "Error sending message"))
+    assert dict(c.take()[0]) == {"mesh-monitor.py Error sending message": 1}
