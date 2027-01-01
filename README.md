@@ -374,6 +374,10 @@ Key log messages to monitor:
 - `WEATHER_MCP_URL or WEATHER_MCP_KEY is not set: weather is off` (and the same for news)
 - `Error checking for weather alerts (N checks in a row)` / `Error checking the news`
 - `Weather alert check failed, will retry` is a warning: NWS or the network failed once, and the next check retries
+- `Place name lookup failed`: OpenStreetMap's Nominatim service did not answer, or refused because of too many
+  lookups (status 429, or 629 from a fault on their side). The bot waits a minute before the next lookup, and up to
+  an hour if it keeps failing. Until then a new position shows no town. Names already looked up are remembered until
+  the bot restarts. A warning at first, and an error from the fifth failure in a row.
 - `Packet from <number>, which has sent no NodeInfo yet: ignored` is normal: the radio heard a node it does not
   know yet, often an encrypted packet from a stranger
 
